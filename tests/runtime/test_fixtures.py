@@ -263,6 +263,30 @@ esac
             self.assertEqual((state / "module-startup.log").read_bytes(),
                              failure + b"moduleName=EMR API Module requires=event 2.0,metadatamapping\n")
 
+    def test_core_privilege_error_before_csv_keeps_only_first_failure_and_exception_types(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            site = b"ERROR - Context.checkCoreDataset(1249) |2026-12-04T21:15:03,456| "
+            failure = site + b"Error while setting core privileges"
+            module = b"WARN - ModuleFactory.startModuleInternal(759) |2026-12-04T21:15:02,456|"
+            exception = b"org.openmrs.api.APIException"
+            cause = b"Caused by: java.sql.SQLException"
+            rows = [site + b"Error while setting core roles", failure + b": synthetic field",
+                    module + b" Error while trying to start module: sample", failure,
+                    exception + b": synthetic privilege", b"\tat org.example.Core.run(Core.java:1)",
+                    *([cause + b": private details"] * 7), failure,
+                    b"org.example.RepeatedException: second occurrence", fixtures.CSV_ROW_ERROR,
+                    b"java.lang.IllegalArgumentException: synthetic CSV", failure]
+            destination = state / "initializer-error.log"
+            fixtures.capture_initializer_error(io.BytesIO(b"\n".join(rows) + b"\n"), destination)
+            self.assertEqual((state / "module-startup.log").read_bytes().splitlines(),
+                             [module + b" moduleId=sample", failure, exception, *([cause] * 5)])
+            self.assertEqual(destination.read_bytes(), b"java.lang.IllegalArgumentException: synthetic CSV\n")
+
+            fixtures.capture_initializer_error(io.BytesIO(fixtures.CSV_ROW_ERROR + b"\n" + failure + b"\n"), destination)
+            self.assertEqual((state / "module-startup.log").read_bytes(),
+                             b"No native module startup event was captured.\n")
+
     def test_core_start_modules_keeps_only_a_bounded_display_name(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)

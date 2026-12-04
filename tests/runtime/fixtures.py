@@ -24,6 +24,7 @@ MODULE_CALLBACK = re.compile(rb"DEBUG - ModuleUtil\.refreshApplicationContext" +
                              + rb" (Run module contextRefreshed|Run module started|Done running module started): ([\w.-]{1,80})")
 MODULE_FAILURE = re.compile(rb"(?:WARN|ERROR) - (?:ModuleFactory\.(?:startModules|startModuleInternal)"
                             rb"|ModuleUtil\.refreshApplicationContext|WebModuleUtil\.startModule)" + LOG_SITE + rb"(?= )")
+CORE_PRIVILEGE_FAILURE = re.compile(rb"ERROR - Context\.checkCoreDataset" + LOG_SITE + rb" Error while setting core privileges")
 FAILED_MODULE_ID = re.compile(rb" Error while trying to start module: ([\w.-]{1,80})")
 MODULE_NAME = rb"([A-Za-z0-9][\w .()-]{0,79})"
 FAILED_MODULE_NAME = re.compile(rb" Error while starting module: " + MODULE_NAME)
@@ -111,8 +112,8 @@ def capture_initializer_error(source, destination, completed=False):
     causes = deque(maxlen=6)
     callbacks = deque(maxlen=128)
     completed_callbacks = {}
-    module_failure = []
-    in_module_trace = False
+    first_failures = {}
+    trace = None
     for chunk in iter(lambda: source.readline(8192), b""):
         continuation = partial
         partial = not chunk.endswith(b"\n")
@@ -128,7 +129,9 @@ def capture_initializer_error(source, destination, completed=False):
                 continue
             if callback:
                 callbacks.append(line)
-            if not module_failure and (failure := MODULE_FAILURE.match(line)):
+            if "privileges" not in first_failures and CORE_PRIVILEGE_FAILURE.fullmatch(line):
+                trace = first_failures["privileges"] = [line]
+            elif "module" not in first_failures and (failure := MODULE_FAILURE.match(line)):
                 # Preserve module identities from Core's startup diagnostics.
                 # Other messages and exception values can contain arbitrary data.
                 message = line[failure.end():]
@@ -141,14 +144,14 @@ def capture_initializer_error(source, destination, completed=False):
                 elif record.startswith(b"WARN - ModuleFactory.startModuleInternal("):
                     if module_id := FAILED_MODULE_ID.fullmatch(message):
                         record += b" moduleId=" + module_id[1]
-                module_failure.append(record)
-                in_module_trace = True
-            elif in_module_trace:
+                trace = first_failures["module"] = [record]
+            elif trace is not None:
                 if exception := JAVA_EXCEPTION.match(line):
-                    module_failure.append(exception[0])
-                    in_module_trace = len(module_failure) < 7
+                    trace.append(exception[0])
+                    if len(trace) == 7:
+                        trace = None
                 elif not line.startswith((b"\tat ", b"\t... ")):
-                    in_module_trace = False
+                    trace = None
         if CSV_ROW_ERROR in chunk:
             collecting = not seen_row
             seen_row = True
@@ -175,8 +178,10 @@ def capture_initializer_error(source, destination, completed=False):
         records = list(completed_callbacks.values()) or [b"No completed EMRAPI or Initializer callback was captured."]
         module_log.write_bytes(b"\n".join(records) + b"\n")
         return
-    records = [*callbacks, *module_failure] or [b"No native module startup event was captured."]
-    module_log.write_bytes(b"\n".join(records) + b"\n")
+    records = list(callbacks)
+    for failure in first_failures.values():
+        records.extend(failure)
+    module_log.write_bytes(b"\n".join(records or [b"No native module startup event was captured."]) + b"\n")
     if first_error is not None:
         destination.write_bytes(b"\n".join([first_error, *causes]) + b"\n")
     elif seen_row:

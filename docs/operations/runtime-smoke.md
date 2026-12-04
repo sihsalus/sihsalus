@@ -59,6 +59,10 @@ también el primer aviso o error de arranque emitido por `ModuleFactory`,
 `ModuleUtil` o `WebModuleUtil`, con su ubicación y hasta seis tipos de excepción.
 Según el mensaje de Core, `moduleId` identifica el módulo, `moduleName` recoge
 su nombre visible y `requires` enumera las dependencias ausentes.
+Si `Context.checkCoreDataset` informa de un fallo al guardar privilegios antes
+del primer error CSV, el extracto conserva el primer mensaje fijo
+`Error while setting core privileges` con su hora y hasta seis tipos de
+excepción. Los nombres de privilegios y los detalles de la excepción se omiten.
 Si el smoke termina bien, conserva sólo los callbacks de finalización observados
 para EMRAPI e Initializer. El Compose de prueba activa DEBUG en `ModuleUtil`.
 
