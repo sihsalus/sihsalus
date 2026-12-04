@@ -19,6 +19,16 @@ CSV_ROW_ERROR = b"An OpenMRS object could not be constructed or saved from the f
 LIST_PARSER_DETAIL = (b" The parent or encompassing object referencing the following list "
                       b"was therefore not created/updated: [")
 JAVA_EXCEPTION = re.compile(rb"^(?:Caused by: )?(?:[\w$]+\.)+[\w$]*(?:Exception|Error)(?=[:\s]|$)")
+LOG_SITE = rb"\(\d+\) \|[0-9T:., +Z-]{1,35}\|"
+MODULE_CALLBACK = re.compile(rb"DEBUG - ModuleUtil\.refreshApplicationContext" + LOG_SITE
+                             + rb" (Run module contextRefreshed|Run module started|Done running module started): ([\w.-]{1,80})")
+MODULE_FAILURE = re.compile(rb"(?:WARN|ERROR) - (?:ModuleFactory\.(?:startModules|startModuleInternal)"
+                            rb"|ModuleUtil\.refreshApplicationContext|WebModuleUtil\.startModule)" + LOG_SITE + rb"(?= )")
+FAILED_MODULE_ID = re.compile(rb" Error while trying to start module: ([\w.-]{1,80})")
+MODULE_NAME = rb"([A-Za-z0-9][\w .()-]{0,79})"
+FAILED_MODULE_NAME = re.compile(rb" Error while starting module: " + MODULE_NAME)
+MISSING_MODULES = re.compile(rb" Module " + MODULE_NAME + rb" cannot be started because it requires the following module\(s\): "
+                             rb"([\w., *+-]{1,180}) Please install and start these modules first\.")
 
 
 def prepare(directory, mode, digest):
@@ -94,16 +104,51 @@ def sanitize(text, fixture):
     return text
 
 
-def capture_initializer_error(source, destination):
-    """Pick the first failed CSV row's exception and deepest causes, skipping its data table."""
+def capture_initializer_error(source, destination, completed=False):
+    """Select native startup evidence from the stream without copying the backend log."""
     seen_row = collecting = partial = False
     first_error = None
     causes = deque(maxlen=6)
+    callbacks = deque(maxlen=128)
+    completed_callbacks = {}
+    module_failure = []
+    in_module_trace = False
     for chunk in iter(lambda: source.readline(8192), b""):
         continuation = partial
         partial = not chunk.endswith(b"\n")
         if continuation:
             continue
+        if completed or not seen_row:
+            line = chunk.rstrip(b"\r\n")
+            callback = None if partial else MODULE_CALLBACK.fullmatch(line)
+            if completed:
+                if (callback and callback[1] == b"Done running module started"
+                        and callback[2] in (b"emrapi", b"initializer")):
+                    completed_callbacks[callback[2]] = line
+                continue
+            if callback:
+                callbacks.append(line)
+            if not module_failure and (failure := MODULE_FAILURE.match(line)):
+                # Preserve module identities from Core's startup diagnostics.
+                # Other messages and exception values can contain arbitrary data.
+                message = line[failure.end():]
+                record = failure[0]
+                if record.startswith(b"ERROR - ModuleFactory.startModules("):
+                    if missing := MISSING_MODULES.fullmatch(message):
+                        record += b" moduleName=" + missing[1] + b" requires=" + missing[2]
+                    elif name := FAILED_MODULE_NAME.fullmatch(message):
+                        record += b" moduleName=" + name[1]
+                elif record.startswith(b"WARN - ModuleFactory.startModuleInternal("):
+                    if module_id := FAILED_MODULE_ID.fullmatch(message):
+                        record += b" moduleId=" + module_id[1]
+                module_failure.append(record)
+                in_module_trace = True
+            elif in_module_trace:
+                if exception := JAVA_EXCEPTION.match(line):
+                    module_failure.append(exception[0])
+                    in_module_trace = len(module_failure) < 7
+                elif not line.startswith((b"\tat ", b"\t... ")):
+                    in_module_trace = False
         if CSV_ROW_ERROR in chunk:
             collecting = not seen_row
             seen_row = True
@@ -125,6 +170,13 @@ def capture_initializer_error(source, destination):
                 elif line.startswith(b"Caused by: "):
                     causes.append(line)
 
+    module_log = destination.with_name("module-startup.log")
+    if completed:
+        records = list(completed_callbacks.values()) or [b"No completed EMRAPI or Initializer callback was captured."]
+        module_log.write_bytes(b"\n".join(records) + b"\n")
+        return
+    records = [*callbacks, *module_failure] or [b"No native module startup event was captured."]
+    module_log.write_bytes(b"\n".join(records) + b"\n")
     if first_error is not None:
         destination.write_bytes(b"\n".join([first_error, *causes]) + b"\n")
     elif seen_row:
@@ -140,7 +192,7 @@ def main():
     parser.add_argument("arguments", nargs="*")
     args = parser.parse_args()
     if args.operation == "initializer-error":
-        capture_initializer_error(sys.stdin.buffer, args.directory / "initializer-error.log")
+        capture_initializer_error(sys.stdin.buffer, args.directory / "initializer-error.log", completed=args.arguments == ["complete"])
         return
     if args.operation == "run":
         fixture = prepare(args.directory, *args.arguments)

@@ -58,6 +58,8 @@ elif args[0] == 'info': print('synthetic-version')
 elif args[0] == 'compose':
     if 'config' in args: print(pathlib.Path(os.environ['AUDIT_TEST_MODEL']).read_text())
     elif 'logs' in args and '--no-log-prefix' in args and args[-1] == 'backend':
+        for module in ('unrelated', 'emrapi', 'initializer'):
+            print('DEBUG - ModuleUtil.refreshApplicationContext(939) |2026-12-04T21:15:03,456| Done running module started: ' + module)
         print("An OpenMRS object could not be constructed or saved from the following CSV line:")
         print("java.lang.IllegalArgumentException: failed " + os.environ['SMOKE_INITIAL_PASSWORD'])
     elif 'exec' in args:
@@ -103,6 +105,8 @@ esac
                     self.assertTrue(browser.exists())
                     self.assertEqual(recorded["lastStage"], "complete")
                     self.assertFalse((evidence / "initializer-error.log").exists())
+                    callbacks = (evidence / "module-startup.log").read_text().splitlines()
+                    self.assertEqual([line.split(": ")[-1] for line in callbacks], ["emrapi", "initializer"])
                 elif name.startswith("ready-"):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(recorded["lastStage"], "health")
@@ -157,6 +161,7 @@ esac
                 fixtures.validate_model(model, fixture, ROOT)
                 backend = model["services"]["backend"]
                 self.assertEqual(backend["environment"]["OMRS_EXTRA_INITIALIZER_STARTUP_LOAD"], "fail_on_error")
+                self.assertEqual(backend["environment"]["JDK_JAVA_OPTIONS"], "-Dlog.level=org.openmrs.module.ModuleUtil:DEBUG")
                 self.assertEqual(backend["environment"]["OMRS_ADMIN_USER_PASSWORD"], fixture["initialPassword"])
                 self.assertEqual(backend["environment"]["SIHSALUS_FORCED_PASSWORD_CHANGE_ENABLED"], "true")
                 self.assertEqual(backend["environment"]["OAUTH2_ENABLED"], "true" if mode == "keycloak" else "false")
@@ -220,6 +225,57 @@ esac
             self.assertEqual(destination.read_bytes(),
                              b"java.lang.IllegalArgumentException: cannot save role\n"
                              b"Caused by: org.example.MetadataException: missing synthetic privilege\n")
+
+    def test_first_module_failure_and_callbacks_survive_the_csv_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            time = b" |2026-12-04T21:15:03,456| "
+            callback = b"DEBUG - ModuleUtil.refreshApplicationContext(926)" + time + b"Run module contextRefreshed: emrapi"
+            failure = b"WARN - ModuleFactory.startModuleInternal(759)" + time
+            consumer = b"DEBUG - ModuleUtil.refreshApplicationContext(931)" + time + b"Run module started: initializer"
+            rows = [b"WARN - Other.method(1)" + time + b"irrelevant", callback,
+                    failure + b"Error while trying to start module: metadatamapping",
+                    b"org.openmrs.module.ModuleException: synthetic-secret", b"\tat org.example.Other.run(Other.java:1)",
+                    b"Caused by: java.lang.NoClassDefFoundError: synthetic-cookie", consumer,
+                    b"java.lang.IllegalStateException: unrelated", failure + b"unrelated failure", fixtures.CSV_ROW_ERROR,
+                    b"| discarded cell |\n" * 700, b"java.lang.IllegalArgumentException: missing role",
+                    failure + b"Error while trying to start module: too-late", consumer.replace(b"initializer", b"too-late")]
+            fixtures.capture_initializer_error(io.BytesIO(b"\n".join(rows) + b"\n"), state / "initializer-error.log")
+            self.assertEqual((state / "initializer-error.log").read_bytes(), b"java.lang.IllegalArgumentException: missing role\n")
+            self.assertEqual((state / "module-startup.log").read_bytes().splitlines(), [
+                callback, consumer, failure.rstrip() + b" moduleId=metadatamapping",
+                b"org.openmrs.module.ModuleException", b"Caused by: java.lang.NoClassDefFoundError"])
+
+    def test_module_failure_before_initializer_exposes_only_native_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            failure = b"ERROR - ModuleFactory.startModules(265) |2026-12-04T21:15:03,456| "
+            rows = [b"unrelated " + failure, b"x" * 8192 + failure, failure + b"unknown message with a synthetic password",
+                    b"org.example.StartupException: synthetic field", b"INFO - SomethingElse.start(3) |time| unrelated",
+                    b"Caused by: org.example.UnrelatedException: after another record"]
+            fixtures.capture_initializer_error(io.BytesIO(b"\n".join(rows) + b"\n"), state / "initializer-error.log")
+            self.assertEqual((state / "module-startup.log").read_bytes().splitlines(),
+                             [failure.rstrip(), b"org.example.StartupException"])
+
+            missing = (b"Module EMR API Module cannot be started because it requires the following module(s): "
+                       b"event 2.0,metadatamapping Please install and start these modules first.")
+            fixtures.capture_initializer_error(io.BytesIO(failure + missing + b"\n"), state / "initializer-error.log")
+            self.assertEqual((state / "module-startup.log").read_bytes(),
+                             failure + b"moduleName=EMR API Module requires=event 2.0,metadatamapping\n")
+
+    def test_core_start_modules_keeps_only_a_bounded_display_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            site = b"ERROR - ModuleFactory.startModules(276) |2026-12-04T21:15:03,456|"
+            other_site = b"WARN - ModuleUtil.refreshApplicationContext(949) |2026-12-04T21:15:03,456|"
+            cases = [(site, b"EMR API Module", b" moduleName=EMR API Module"),
+                     (site, b"EMR API Module /callback?code=synthetic", b""),
+                     (site, b"a" * 81, b""), (other_site, b"EMR API Module", b"")]
+            for origin, value, expected in cases:
+                with self.subTest(origin=origin, value=value):
+                    source = io.BytesIO(origin + b" Error while starting module: " + value + b"\n")
+                    fixtures.capture_initializer_error(source, state / "initializer-error.log")
+                    self.assertEqual((state / "module-startup.log").read_bytes(), origin + expected + b"\n")
 
     def test_list_parser_keeps_missing_identifier_without_the_503_privilege_dump(self):
         with tempfile.TemporaryDirectory() as directory:

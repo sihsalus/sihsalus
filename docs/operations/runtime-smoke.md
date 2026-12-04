@@ -53,6 +53,15 @@ el error de transporte. Cuando Initializer rechaza una fila CSV, consulta
 `initializer-error.log` para encontrar la excepción y sus causas, incluso si
 la tabla de esa fila desplazó el primer error de `services.log`.
 
+`module-startup.log` conserva hasta 128 eventos de los callbacks de Core previos
+al primer CSV rechazado, con la hora y el identificador del módulo. Incluye
+también el primer aviso o error de arranque emitido por `ModuleFactory`,
+`ModuleUtil` o `WebModuleUtil`, con su ubicación y hasta seis tipos de excepción.
+Según el mensaje de Core, `moduleId` identifica el módulo, `moduleName` recoge
+su nombre visible y `requires` enumera las dependencias ausentes.
+Si el smoke termina bien, conserva sólo los callbacks de finalización observados
+para EMRAPI e Initializer. El Compose de prueba activa DEBUG en `ModuleUtil`.
+
 Para validar aislamiento, rutas y redacción de logs sin iniciar contenedores:
 
 ```bash
