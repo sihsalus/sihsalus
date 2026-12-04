@@ -24,8 +24,8 @@ ADD --checksum=sha256:34ad1c0a9d9d924fe05697dae29a442a194a51e149e59e7f4ac8b2e685
 
 # REST and EMR API own their source changes, tests and release builds separately.
 # Consume only their immutable release bytes, never patch or compile them here.
-ARG REST_VERSION=3.5.1-sihsalus.1
-ADD --checksum=sha256:8dda51c6534a2cec362bc2a1c10d40021bb3f1ef962f5c291804f2e6840b0f96 \
+ARG REST_VERSION=3.6.0-sihsalus.1
+ADD --checksum=sha256:56b5c317c848fc3e2658dd4014105d0decaeb97fda9c2a8ca313c44f0f774a3e \
     https://github.com/sihsalus/openmrs-module-webservices.rest/releases/download/${REST_VERSION}/webservices.rest-${REST_VERSION}.omod \
     /tmp/webservices.rest.omod
 ARG EMRAPI_VERSION=3.5.1-sihsalus.2
