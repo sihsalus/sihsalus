@@ -30,11 +30,11 @@ cleanup() {
   trap - EXIT INT TERM
   if "$STARTED"; then
     timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --timestamps --tail 500 >"$STATE/services.log" 2>&1 || true
-    if (( result != 0 )) && [[ "$STAGE" == bootstrap || "$STAGE" == health ]]; then
-      # A large CSV row can push its original exception out of the service tail.
+    if [[ "$STAGE" == complete ]] || { (( result != 0 )) && [[ "$STAGE" == bootstrap || "$STAGE" == health ]]; }; then
+      # The service tail may no longer contain module callbacks or the first CSV error.
       timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --no-log-prefix backend 2>/dev/null \
-        | python3 -B tests/runtime/fixtures.py initializer-error "$STATE" \
-        || echo 'Backend log collection was incomplete.' >>"$STATE/initializer-error.log"
+        | python3 -B tests/runtime/fixtures.py initializer-error "$STATE" "$STAGE" \
+        || echo 'Backend log collection was incomplete.' >>"$STATE/module-startup.log"
     fi
     "${COMPOSE[@]}" ps --all --format json \
       | jq -s 'flatten | map({service: .Service, state: .State, health: .Health, exitCode: .ExitCode})' \
