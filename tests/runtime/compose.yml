@@ -18,6 +18,7 @@ services:
     environment:
       OMRS_ADMIN_USER_PASSWORD: ${SMOKE_INITIAL_PASSWORD:?synthetic password required}
       OMRS_JAVA_MEMORY_OPTS: -Xms512m -Xmx3g
+      JDK_JAVA_OPTIONS: -Dlog.level=org.openmrs.module.ModuleUtil:DEBUG
       OMRS_EXTRA_INITIALIZER_STARTUP_LOAD: fail_on_error
   backend-oauth2-config:
     container_name: ${COMPOSE_PROJECT_NAME}-oauth2-config
