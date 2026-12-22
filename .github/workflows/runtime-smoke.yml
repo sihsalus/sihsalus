@@ -81,6 +81,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Start actual core images and verify browser login
         env:
+          SMOKE_CRED: ${{ inputs.cred || false }}
           AUTHENTICATION_MODE: ${{ matrix.authentication }}
           BACKEND_DIGEST: ${{ needs.images.outputs.backend_digest }}
         run: |
