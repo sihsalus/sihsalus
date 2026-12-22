@@ -34,8 +34,17 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
   const api = context.request;
   const basic = Buffer.from(`admin:${password}`).toString('base64');
   expect((await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } })).ok()).toBeTruthy();
-  const locations = (await json(api, 'location?tag=Login%20Location&v=default')).results;
-  const location = locations[0].uuid;
+  // Record what a fresh installation offers before depending on any of it.
+  const catalog = {
+    session: (await json(api, 'session')).sessionLocation?.display ?? null,
+    loginLocations: (await json(api, 'location?tag=Login%20Location&v=default')).results,
+    locations: (await json(api, 'location?v=custom:(uuid,display,tags:(display))&limit=50')).results,
+    identifierTypes: (await json(api, 'patientidentifiertype?v=custom:(uuid,display,required)')).results,
+    identifierSources: await json(api, 'idgen/identifiersource?v=default'),
+  };
+  fs.writeFileSync(path.join(output, 'catalog.json'), JSON.stringify(catalog, null, 2));
+  const location = ((await json(api, 'session')).sessionLocation ?? catalog.loginLocations[0] ?? catalog.locations[0])?.uuid;
+  expect(location, 'a fresh installation must offer at least one location').toBeTruthy();
   await json(api, 'session', { sessionLocation: location });
 
   const birthdate = new Date(Date.now() - 183 * 24 * 3600 * 1000).toISOString().slice(0, 10);
