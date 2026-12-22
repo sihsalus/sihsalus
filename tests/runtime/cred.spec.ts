@@ -9,7 +9,8 @@ if (fixture.baseURL !== 'http://127.0.0.1' || fixture.mode !== 'local') {
   throw new Error('The CRED pass accepts only the isolated local loopback fixture');
 }
 const output = process.env.CRED_OUTPUT!;
-const password = process.env.SMOKE_REPLACEMENT_PASSWORD!;
+// The login smoke changes the password only when the installation forces it.
+const passwords = [process.env.SMOKE_REPLACEMENT_PASSWORD!, process.env.SMOKE_INITIAL_PASSWORD!];
 const rest = '/openmrs/ws/rest/v1';
 const dashboards = [
   'cred-dashboard',
@@ -32,8 +33,14 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
   test.setTimeout(900_000);
   fs.mkdirSync(output, { recursive: true });
   const api = context.request;
-  const basic = Buffer.from(`admin:${password}`).toString('base64');
-  expect((await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } })).ok()).toBeTruthy();
+  let authenticated = false;
+  for (const password of passwords) {
+    const basic = Buffer.from(`admin:${password}`).toString('base64');
+    const response = await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
+    authenticated = response.ok() && (await response.json()).authenticated === true;
+    if (authenticated) break;
+  }
+  expect(authenticated, 'the synthetic administrator must be able to open a REST session').toBeTruthy();
   // Record what a fresh installation offers before depending on any of it.
   const catalog = {
     session: (await json(api, 'session')).sessionLocation?.display ?? null,
