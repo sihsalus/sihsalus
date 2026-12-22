@@ -11,6 +11,10 @@ on:
         required: true
   workflow_dispatch:
     inputs:
+      cred:
+        description: Also open the CRED dashboards for a synthetic child
+        type: boolean
+        default: false
       backend_digest:
         description: 'Published SIHSalus backend sha256 digest; empty selects latest'
         type: string

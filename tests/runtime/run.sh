@@ -161,4 +161,11 @@ STAGE=browser-login
 echo "Runtime smoke ($MODE): verify the actual SPA and non-clinical login/logout"
 SMOKE_STATE="$STATE" timeout --kill-after=10s 420s npm --prefix tests/runtime test >"$STATE/browser.log" 2>&1
 assert_no_patients
+if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
+  # Runs last: it is the only step that writes a (synthetic) patient.
+  STAGE=cred
+  echo "Runtime smoke ($MODE): open the CRED dashboards for a synthetic child"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=cred.spec.ts CRED_OUTPUT="$EVIDENCE/cred" \
+    timeout --kill-after=10s 1000s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
+fi
 STAGE=complete

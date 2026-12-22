@@ -1,0 +1,83 @@
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// First CRED pass over a disposable fresh installation: one synthetic child,
+// every CRED dashboard, screenshots and findings. No clinical data is involved.
+const fixture = JSON.parse(fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'fixture.json'), 'utf8'));
+if (fixture.baseURL !== 'http://127.0.0.1' || fixture.mode !== 'local') {
+  throw new Error('The CRED pass accepts only the isolated local loopback fixture');
+}
+const output = process.env.CRED_OUTPUT!;
+const password = process.env.SMOKE_REPLACEMENT_PASSWORD!;
+const rest = '/openmrs/ws/rest/v1';
+const dashboards = [
+  'cred-dashboard',
+  'well-child-care-dashboard',
+  'neonatal-care-dashboard',
+  'child-immunization-schedule-dashboard',
+  'early-stimulation-dashboard',
+  'child-nutrition-dashboard',
+];
+const viewports = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 } };
+
+async function json(api: APIRequestContext, url: string, data?: unknown) {
+  const response = data ? await api.post(`${rest}/${url}`, { data }) : await api.get(`${rest}/${url}`);
+  const body = await response.text();
+  expect(response.ok(), `${url.split('?')[0]} -> ${response.status()} ${body.slice(0, 600)}`).toBeTruthy();
+  return JSON.parse(body);
+}
+
+test('CRED dashboards render for a synthetic child', async ({ page, context }) => {
+  test.setTimeout(900_000);
+  fs.mkdirSync(output, { recursive: true });
+  const api = context.request;
+  const basic = Buffer.from(`admin:${password}`).toString('base64');
+  expect((await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } })).ok()).toBeTruthy();
+  const locations = (await json(api, 'location?tag=Login%20Location&v=default')).results;
+  const location = locations[0].uuid;
+  await json(api, 'session', { sessionLocation: location });
+
+  const birthdate = new Date(Date.now() - 183 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const { identifier } = await json(api, 'idgen/identifiersource/8549f706-7e85-4c1d-9424-217d50a2988b/identifier', {});
+  const patient = await json(api, 'patient', {
+    identifiers: [{ identifier, identifierType: '05a29f94-c0ed-11e2-94be-8c13b969e334', location, preferred: true }],
+    person: {
+      gender: 'F',
+      birthdate,
+      names: [{ givenName: 'Sintetica', familyName: 'Prueba', preferred: true }],
+    },
+  });
+
+  const findings: Array<Record<string, unknown>> = [];
+  let current: Record<string, unknown> & { errors: string[]; requests: string[] };
+  page.on('pageerror', error => current?.errors.push(error.message.slice(0, 300)));
+  page.on('response', response => {
+    if (response.status() >= 400 && response.url().includes('/openmrs/')) {
+      current?.requests.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+
+  for (const dashboard of dashboards) {
+    for (const [device, viewport] of Object.entries(viewports)) {
+      current = { dashboard, device, errors: [], requests: [] };
+      findings.push(current);
+      await page.setViewportSize(viewport);
+      await page.goto(`/openmrs/spa/patient/${patient.uuid}/chart/${dashboard}`);
+      await page.waitForLoadState('networkidle', { timeout: 90_000 }).catch(() => (current.idle = false));
+      await page.waitForTimeout(3000);
+      current.url = new URL(page.url()).pathname.replace(patient.uuid, ':patient');
+      Object.assign(
+        current,
+        await page.evaluate(() => ({
+          headings: [...document.querySelectorAll('h1,h2,h3,h4')].map(h => h.textContent?.trim()).filter(Boolean).slice(0, 40),
+          horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          untranslated: [...new Set(document.body.innerText.match(/\b[a-z]+[A-Z][A-Za-z]{3,}\b/g) ?? [])].slice(0, 30),
+          errorTexts: [...document.body.innerText.matchAll(/^.*\b(Error|error)\b.*$/gm)].map(m => m[0]).slice(0, 10),
+        })),
+      );
+      await page.screenshot({ path: path.join(output, `${dashboard}-${device}.png`), fullPage: true });
+      fs.writeFileSync(path.join(output, 'findings.json'), JSON.stringify(findings, null, 2));
+    }
+  }
+});

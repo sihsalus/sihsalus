@@ -5,7 +5,7 @@ if (!process.env.SMOKE_STATE) throw new Error('A private synthetic runtime fixtu
 
 export default defineConfig({
   testDir: '.',
-  testMatch: 'smoke.spec.ts',
+  testMatch: process.env.SMOKE_SPEC || 'smoke.spec.ts',
   timeout: 240_000,
   expect: { timeout: 60_000 },
   workers: 1,
