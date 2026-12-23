@@ -51,7 +51,19 @@ jobs:
     timeout-minutes: 5
     outputs:
       backend_digest: ${{ steps.backend.outputs.digest }}
+      suites: ${{ steps.suites.outputs.list }}
     steps:
+      - name: Give each browser suite its own core
+        id: suites
+        env:
+          CRED: ${{ inputs.cred || false }}
+          PHOTOS: ${{ inputs.photos || false }}
+          REGISTRATION: ${{ inputs.registration || false }}
+        run: |
+          list="$(jq -cn --arg cred "$CRED" --arg photos "$PHOTOS" --arg registration "$REGISTRATION" \
+            '[if $cred == "true" then "cred" else empty end, if $photos == "true" then "photos" else empty end,
+              if $registration == "true" then "registration" else empty end] | if . == [] then ["login"] else . end')"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
       - name: Resolve the same immutable backend for both authentication cases
         id: backend
         env:
@@ -70,7 +82,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
   runtime:
-    name: Fresh core (${{ matrix.authentication }})
+    name: Fresh core (${{ matrix.authentication }}, ${{ matrix.suite }})
     needs: images
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -78,6 +90,7 @@ jobs:
       fail-fast: false
       matrix:
         authentication: ${{ fromJSON((inputs.cred || inputs.photos || inputs.registration) && '["local"]' || '["local","keycloak"]') }}
+        suite: ${{ fromJSON(needs.images.outputs.suites) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,9 +124,9 @@ jobs:
           echo 'FRONTEND_SOURCE_IMAGE=sihsalus-frontend-candidate:local' >> "$GITHUB_ENV"
       - name: Start actual core images and verify browser login
         env:
-          SMOKE_CRED: ${{ inputs.cred || false }}
-          SMOKE_PHOTOS: ${{ inputs.photos || false }}
-          SMOKE_REGISTRATION: ${{ inputs.registration || false }}
+          SMOKE_CRED: ${{ matrix.suite == 'cred' }}
+          SMOKE_PHOTOS: ${{ matrix.suite == 'photos' }}
+          SMOKE_REGISTRATION: ${{ matrix.suite == 'registration' }}
           SMOKE_TOUR: ${{ inputs.tour || false }}
           AUTHENTICATION_MODE: ${{ matrix.authentication }}
           BACKEND_DIGEST: ${{ needs.images.outputs.backend_digest }}
@@ -142,7 +155,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
-          name: runtime-smoke-${{ matrix.authentication }}-${{ github.sha }}
+          name: runtime-smoke-${{ matrix.authentication }}-${{ matrix.suite }}-${{ github.sha }}
           path: runtime-smoke-results/${{ matrix.authentication }}/
           if-no-files-found: warn
           retention-days: 7

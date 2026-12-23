@@ -21,6 +21,7 @@ const viewports = {
 };
 const attributes = {
   documentType: '6f5c0b8a-9e91-4d41-9a8c-8b0f3c2e7a11',
+  documentNumber: 'c0d1a2b3-4e5f-4a6b-9c7d-8e9f0a1b2c3d',
   verification: 'a7e3f8c1-2d4b-4f9a-8c6e-1b2d3f4a5c6e',
   identification: '787f1ea9-1792-45e5-9076-699b1a0638cb',
   communication: 'ee0fb3c8-0432-4035-97c1-e2315d347310',
@@ -198,26 +199,49 @@ const chooseInsurance = async (page: Page) => {
   return options.map(clean).filter(Boolean);
 };
 
-async function addResponsible(page: Page, wanted: string[], names: { givenName: string; familyName: string; familyName2: string }) {
-  const section = page.locator('#responsiblePerson');
-  const relationshipSelect = page.locator('[id="relationships[0].relationshipType"]');
-  if (!(await relationshipSelect.count())) await section.getByRole('button', { name: 'Agregar vínculo familiar' }).click();
-  await relationshipSelect.waitFor();
-  const options = (await relationshipSelect.locator('option').allInnerTexts()).map(clean);
+const responsibleField = (page: Page, field: string) => page.locator(`[id="relationships[0].newPerson.${field}"]`);
+const responsibleSearch = (page: Page) => page.locator('[id="relationships[0].relatedPersonUuid"]');
+const primaryResponsible = (page: Page) => page.locator('[id="relationships[0].isCompanion"]');
+
+/** The first family link opens by itself when somebody has to answer for the patient. */
+async function chooseRelationship(page: Page, wanted: string[]) {
+  const select = page.locator('[id="relationships[0].relationshipType"]');
+  await select.waitFor();
+  const options = (await select.locator('option').allInnerTexts()).map(clean);
   const relationship = wanted.find(name => options.includes(name));
   expect(relationship, `one of ${wanted} among ${options}`).toBeTruthy();
-  await relationshipSelect.selectOption({ label: relationship });
-  await section.getByRole('tab', { name: 'Registrar nueva persona' }).click();
-  for (const [field, value] of Object.entries(names)) await page.locator(`[id="relationships[0].newPerson.${field}"]`).fill(value);
-  await section.getByRole('tab', { name: 'No', exact: true }).click();
-  await page.locator('[id="relationships[0].newPerson.estimatedAge"]').fill('35');
-  await page.locator('label[for="relationships-0-gender-female"]').click();
-  await shot(page, `responsible-${relationship!.toLowerCase()}`);
-  await section.getByRole('button', { name: 'Guardar acompañante o responsable' }).click();
-  await page.locator('[id="relationships[0].isCompanion"]').waitFor({ state: 'attached' });
-  await page.locator('label[for="relationships[0].isCompanion"]').click();
+  await select.selectOption({ label: relationship });
   return options;
 }
+
+interface Responsible {
+  /** Empty for someone without a document. Undefined leaves the field as it is. */
+  document?: string;
+  givenName: string;
+  familyName: string;
+  familyName2: string;
+  age: string;
+}
+
+async function typeResponsible(page: Page, { document, age, ...names }: Responsible) {
+  const section = page.locator('#responsiblePerson');
+  await section.getByRole('tab', { name: 'Registrar nueva persona' }).click();
+  if (document) await responsibleField(page, 'documentNumber').fill(document);
+  if (document === '') await responsibleField(page, 'documentType').selectOption({ label: 'Sin documento' });
+  for (const [field, value] of Object.entries(names)) await responsibleField(page, field).fill(value);
+  await section.getByRole('tab', { name: 'No', exact: true }).click();
+  await responsibleField(page, 'estimatedAge').fill(age);
+  await page.locator('label[for="relationships-0-gender-female"]').click();
+}
+
+/** What has the focus, to know where the form takes the person. */
+const focused = (page: Page) => page.evaluate(() => {
+  const field = document.activeElement as HTMLInputElement | null;
+  return { id: field?.id, name: field?.name, text: (field?.labels?.[0]?.innerText ?? field?.innerText ?? '').slice(0, 80) };
+});
+const responsibleMessages = async (page: Page) =>
+  (await page.locator('#responsiblePerson').locator('[role=alert], .cds--form-requirement, [id$="-invalid-text"], [class*=radioFieldError]')
+    .filter({ visible: true }).allInnerTexts()).map(clean).filter(Boolean);
 
 /** Saves and tells where the person ends up, which is what they remember of the whole flow. */
 async function submit(page: Page, name: string, report: Entry) {
@@ -255,6 +279,15 @@ async function readPatient(admin: APIRequestContext, search: string) {
       return value?.display ?? value;
     },
   };
+}
+
+async function readPerson(admin: APIRequestContext, uuid: string) {
+  const person = await json(admin, `person/${uuid}?v=custom:(uuid,display,age,birthdateEstimated,gender,attributes:(attributeType:(uuid),value))`);
+  const value = (type: string) => {
+    const found = person.attributes.find((item: any) => item.attributeType.uuid === type)?.value;
+    return found?.display ?? found;
+  };
+  return { ...person, document: value(attributes.documentNumber), documentType: value(attributes.documentType) };
 }
 
 test('prepare the staff', async ({ context }) => {
@@ -436,9 +469,20 @@ test('admission registers a child with the mother', async ({ browser }) => {
     await chooseInsurance(page);
     await registerButton(page).click();
     await page.waitForTimeout(1500);
-    report.withoutResponsible = await messages(page);
+    report.withoutResponsible = { messages: await responsibleMessages(page), focused: await focused(page) };
+    expect.soft((report.withoutResponsible as any).focused.id, 'the focus goes to what is missing').toMatch(/^relationships\[0\]/);
     await shot(page, 'admission-child-without-responsible', true);
-    report.relationshipOptions = await addResponsible(page, ['Madre'], { givenName: 'Yolanda', familyName: 'Sintetica', familyName2: 'Ficticia' });
+    report.relationshipOptions = await chooseRelationship(page, ['Madre']);
+    await page.locator('#responsiblePerson').getByRole('tab', { name: 'Registrar nueva persona' }).click();
+    await registerButton(page).click();
+    await page.waitForTimeout(1500);
+    report.withoutHerData = { messages: await responsibleMessages(page), focused: await focused(page) };
+    expect.soft((report.withoutHerData as any).focused.id).toBe('relationships[0].newPerson.documentNumber');
+    await checkLayout(page, 'admission-child-mother-errors');
+    await typeResponsible(page, { document: '41234567', givenName: 'Yolanda', familyName: 'Sintetica', familyName2: 'Ficticia', age: '35' });
+    // Nobody presses "Guardar acompañante o responsable": complete data is enough.
+    await expect.soft(primaryResponsible(page), 'the only candidate is already chosen').toBeChecked();
+    report.messagesWhenComplete = await responsibleMessages(page);
     await page.waitForTimeout(1200);
     await checkLayout(page, 'admission-child-responsible');
     const number = await submit(page, 'admission-child', report);
@@ -446,6 +490,120 @@ test('admission registers a child with the mother', async ({ browser }) => {
     report.saved = saved;
     expect.soft(saved.relationships.map((item: any) => item.relationshipType.displayAIsToB).join(' '), 'the mother is linked').toMatch(/madre/i);
     expect.soft(saved.relationships[0]?.personA.display).toMatch(/Yolanda/i);
+    report.mother = await readPerson(admin, saved.relationships[0]?.personA.uuid);
+    expect.soft((report.mother as any).document, 'the document of the mother').toBe('41234567');
+    expect.soft((report.mother as any).documentType).toMatch(/dni/i);
+  });
+});
+
+/** A child with everything except the person who answers for them. */
+async function typeChild(page: Page, givenName: string, ageInDays: number) {
+  await openRegistration(page);
+  await page.locator('#patient-document-type').selectOption({ label: 'Sin documento' });
+  await typeNames(page, { givenName, familyName: 'Infante', familyName2: 'Sintetica' });
+  const [year, month, day] = new Date(Date.now() - ageInDays * 86_400_000).toISOString().slice(0, 10).split('-');
+  await typeDate(page, 'birthdate', [day, month, year]);
+  await page.locator('label[for="gender-option-female"]').click();
+  await typeAddress(page);
+  await chooseInsurance(page);
+}
+
+test('admission registers a newborn with her adolescent mother', async ({ browser }) => {
+  test.setTimeout(400_000);
+  await asStaff(browser, 'admision', 'admission-newborn', async ({ page, admin, report }) => {
+    await typeChild(page, 'Illari', 3);
+    await chooseRelationship(page, ['Apoderado']);
+    await typeResponsible(page, { document: '61234567', givenName: 'Nayra', familyName: 'Joven', familyName2: 'Sintetica', age: '15' });
+    await responsibleField(page, 'estimatedAge').press('Tab');
+    report.asGuardian = await responsibleMessages(page);
+    expect.soft((report.asGuardian as string[]).join(' '), 'a guardian must be an adult').toMatch(/mayor de edad/i);
+    await expect.soft(primaryResponsible(page)).toHaveCount(0);
+    await shot(page, 'admission-newborn-young-guardian', true);
+    await chooseRelationship(page, ['Madre']);
+    await expect.soft(primaryResponsible(page), 'a mother can be younger').toBeChecked();
+    report.asMother = await responsibleMessages(page);
+    expect.soft(report.asMother).toEqual([]);
+    // The optional button folds the data and it can be corrected.
+    await page.getByRole('button', { name: 'Guardar acompañante o responsable' }).click();
+    await page.waitForTimeout(800);
+    report.focusedAfterSavingHer = await focused(page);
+    await checkLayout(page, 'admission-newborn-folded');
+    await page.getByRole('button', { name: 'Editar acompañante o responsable' }).click();
+    report.focusedWhenEditing = await focused(page);
+    const number = await submit(page, 'admission-newborn', report);
+    const saved = await readPatient(admin, number);
+    report.saved = saved;
+    expect.soft(saved.relationships).toHaveLength(1);
+    report.mother = await readPerson(admin, saved.relationships[0]?.personA.uuid);
+    expect.soft((report.mother as any).document).toBe('61234567');
+    expect.soft((report.mother as any).age).toBe(15);
+  });
+});
+
+test('admission finds a mother who is already registered', async ({ browser }) => {
+  test.setTimeout(500_000);
+  await asStaff(browser, 'admision', 'admission-known-mother', async ({ page, admin, report }) => {
+    const mothers = async () => (await json(admin, 'person?q=61234567&v=custom:(uuid,display)')).results;
+    const before = await mothers();
+    expect(before).toHaveLength(1);
+    await typeChild(page, 'Killari', 3);
+    await chooseRelationship(page, ['Madre']);
+
+    await responsibleSearch(page).fill('Zzyx Inexistente');
+    const section = page.locator('#responsiblePerson');
+    await section.getByText('No hay nadie registrado con esos datos.').waitFor();
+    await checkLayout(page, 'responsible-not-found');
+    await section.getByRole('button', { name: 'Registrar nueva persona' }).click();
+    report.focusedToRegister = await focused(page);
+    await responsibleField(page, 'documentNumber').fill('61234567');
+    await section.getByText(/^Este documento ya es de Nayra/).waitFor();
+    await checkLayout(page, 'responsible-known-document');
+    await section.getByRole('button', { name: 'Usar esta persona' }).click();
+    await section.getByRole('button', { name: 'Elegir otra persona' }).waitFor();
+    report.focusedAfterUsingHer = await focused(page);
+    await shot(page, 'responsible-chosen', true);
+
+    await section.getByRole('button', { name: 'Elegir otra persona' }).click();
+    report.focusedToChooseAgain = await focused(page);
+    await responsibleSearch(page).fill('61234567');
+    const suggestion = section.locator('ul li button').first();
+    await suggestion.waitFor();
+    report.suggestions = (await section.locator('ul li').allInnerTexts()).map(clean);
+    await checkLayout(page, 'responsible-suggestions');
+    await suggestion.click();
+    await expect.soft(primaryResponsible(page)).toBeChecked();
+    const number = await submit(page, 'admission-known-mother', report);
+    const saved = await readPatient(admin, number);
+    report.saved = saved;
+    expect.soft(saved.relationships.map((item: any) => item.personA.uuid)).toEqual([before[0].uuid]);
+    expect.soft(await mothers(), 'she is not created again').toHaveLength(1);
+  });
+});
+
+test('admission registers a patient brought by the police', async ({ browser }) => {
+  test.setTimeout(400_000);
+  await asStaff(browser, 'admision', 'admission-police', async ({ page, admin, report }) => {
+    await openRegistration(page);
+    await sectionTab(page, 'demographics', 'No', 0).click();
+    await sectionTab(page, 'demographics', 'No', 1).click();
+    await page.locator('#yearsEstimated').fill('45');
+    await page.locator('#yearsEstimated').press('Tab');
+    await page.locator('label[for="gender-option-male"]').click();
+    await chooseInsurance(page);
+    const informant = page.locator('#patient-informant');
+    report.informants = (await informant.locator('option').allInnerTexts()).map(clean);
+    await page.locator('[id="relationships[0].relationshipType"]').waitFor();
+    report.progressWithoutInformant = await progress(page);
+    await informant.selectOption({ label: 'Policía Nacional (PNP)' });
+    await expect.soft(page.locator('[id="relationships[0].relationshipType"]'), 'no relative is asked for').toHaveCount(0);
+    await page.waitForTimeout(1200);
+    await checkLayout(page, 'admission-police');
+    const number = await submit(page, 'admission-police', report);
+    const saved = await readPatient(admin, number);
+    report.saved = saved;
+    expect.soft(saved.relationships).toEqual([]);
+    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/pendiente/i);
+    expect.soft(saved.attribute(attributes.responsibleType), 'who brought the patient').toMatch(/polic/i);
   });
 });
 
@@ -465,7 +623,9 @@ test('admission registers a patient nobody can identify', async ({ browser }) =>
     await page.locator('label[for="gender-option-male"]').click();
     await chooseInsurance(page);
     report.documentType = await page.locator('#patient-document-type').evaluate((select: HTMLSelectElement) => select.selectedOptions[0]?.text);
-    report.relationshipOptions = await addResponsible(page, ['Otro', 'Apoderado', 'Hermano'], { givenName: 'Vecina', familyName: 'Sintetica', familyName2: 'Ficticia' });
+    report.relationshipOptions = await chooseRelationship(page, ['Otro', 'Apoderado', 'Hermano']);
+    await typeResponsible(page, { givenName: 'Vecina', familyName: 'Sintetica', familyName2: 'Ficticia', age: '35' });
+    await expect.soft(primaryResponsible(page)).toBeChecked();
     await page.waitForTimeout(1200);
     await checkLayout(page, 'admission-unidentified');
     const number = await submit(page, 'admission-unidentified', report);

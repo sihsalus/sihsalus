@@ -21,7 +21,8 @@ const viewports = {
 const insuranceTypeAttribute = '56188294-b42c-481d-a987-4b495116c580';
 const selfFinancedConcept = 'cc72568e-d0d9-46a8-a618-91f0d679f518';
 
-test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream=device-count=2'] } });
+// The reduced browser that Playwright uses by default answers every camera request with "Not supported".
+test.use({ channel: 'chromium', launchOptions: { args: ['--use-fake-device-for-media-stream=device-count=2'] } });
 
 interface State {
   child: string;
@@ -56,7 +57,8 @@ const save = (name: string, value: unknown) =>
 async function openAs(browser: Browser, profile: string, { camera = true, serviceWorkers = 'allow' as 'allow' | 'block' } = {}) {
   const state = readState();
   const context = await browser.newContext({ baseURL: fixture.baseURL, viewport: viewports.desktop, serviceWorkers });
-  if (camera) await context.grantPermissions(['camera'], { origin: fixture.baseURL });
+  // Granting a list refuses everything that is not in it, so nobody has to answer a question.
+  await context.grantPermissions(camera ? ['camera'] : [], { origin: fixture.baseURL });
   const { username, password } = state.users[profile];
   const basic = Buffer.from(`${username}:${password}`).toString('base64');
   const session = await context.request.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
@@ -207,7 +209,7 @@ async function readStored(page: Page, uuid: string) {
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
       const context = canvas.getContext('2d')!;
       context.drawImage(bitmap, 0, 0);
-      const colorAt = (x: number, y: number) => [...context.getImageData(Math.floor(bitmap.width * x), Math.floor(bitmap.height * y), 1, 1).data].slice(0, 3);
+      const colorAt = (x: number, y: number) => [...context.getImageData(Math.floor(bitmap.width * x), Math.floor(bitmap.height * y), 1, 1).data];
       Object.assign(result, { width: bitmap.width, height: bitmap.height, top: colorAt(0.5, 0.1), bottom: colorAt(0.5, 0.9), corner: colorAt(0.02, 0.02) });
     }
     return result;
@@ -379,6 +381,8 @@ test('files are refused with a reason, reviewed, sent and shown', async ({ brows
     expect.soft(phonePhoto.height, 'the phone photo must be stored upright').toBeGreaterThan(phonePhoto.width);
     expect.soft(phonePhoto.top[0], 'red at the top').toBeGreaterThan(150);
     expect.soft(phonePhoto.bottom[2], 'blue at the bottom').toBeGreaterThan(150);
+    const drawing = Object.entries(details).find(([key]) => key.startsWith('transparente'))?.[1] as Record<string, any>;
+    expect.soft(drawing.corner[3], 'a transparent drawing stays transparent').toBe(0);
 
     // Preview: a real dialog, Escape returns to the photo, and the PDF opens as its own page.
     const thumbnail = page.getByRole('button', { name: 'herida brazo' });
@@ -492,6 +496,7 @@ test('without permission the camera explains it and offers the device', async ({
     await page.getByRole('tab', { name: 'Cámara' }).click();
     await expect(page.getByText('La cámara no está disponible')).toBeVisible();
     report.messages = await messages(page);
+    expect.soft((report.messages as string[]).join(' '), 'it says what to do').toMatch(/Permita/i);
     await checkLayout(page, 'camera-denied', layout);
     const chooser = page.waitForEvent('filechooser');
     await page.getByRole('button', { name: 'Tomar o elegir una foto' }).click();
