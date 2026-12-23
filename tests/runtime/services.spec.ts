@@ -91,7 +91,8 @@ test('prepare the staff and the patients', async ({ context }) => {
     instructions: `||priorityUuid:${priorities.emergency}||`,
   });
   await json(api, 'patientdiagnoses', {
-    patient: patients.orders.uuid, encounter: oldEncounter.uuid, diagnosis: { nonCoded: diagnosis }, certainty: 'PROVISIONAL', rank: 1,
+    patient: patients.orders.uuid, encounter: oldEncounter.uuid, diagnosis: { nonCoded: diagnosis }, condition: null,
+    certainty: 'PROVISIONAL', rank: 1,
   });
 
   // Triage, then a control with other measurements: two records of the same shift.
@@ -172,6 +173,7 @@ test('a doctor orders a laboratory test and an X-ray', async ({ browser }) => {
     report.labResults = (await page.getByRole('listitem').filter({ hasText: /glucosa/i }).allInnerTexts()).map(clean).slice(0, 8);
     await shot(page, 'orders-lab-search');
     await page.getByRole('button', { name: 'Agregar a la cesta' }).first().click();
+    await page.getByRole('button', { name: /^Regresar a la canasta/ }).filter({ visible: true }).click();
     await page.getByRole('heading', { name: /^Órdenes de laboratorio \(1\)/ }).waitFor();
 
     await basketPanel(page, /^Órdenes de imágenes médicas \(/).getByRole('button', { name: 'Agregar', exact: true }).click();
@@ -408,7 +410,7 @@ test('the vitals of triage stay beside the ones of the control', async ({ browse
 // ---------- Imaging ----------
 test('imaging says what is missing instead of failing', async ({ browser }) => {
   test.setTimeout(400_000);
-  // The core of this run has no imaging module and no Orthanc: this is what a hospital without them sees.
+  // The core of this run has the imaging module but no Orthanc: this is what a hospital without it sees.
   await asStaff(browser, 'soporte', 'imaging-support', async ({ page, report }) => {
     await page.goto(`${spa}/patient/${readPatients().orders.uuid}/chart/Imaging`);
     await settle(page);

@@ -165,6 +165,9 @@ export function staffSuite(name: string, output: string) {
     await json(context.request, 'session', { sessionLocation: state.location, locale: 'es' });
     const page = await context.newPage();
     page.setDefaultTimeout(45_000);
+    // A suite that answers for another server blocks the service worker, and the app says so over the page.
+    const offlineNotice = page.locator(notifications).filter({ hasText: 'Modo sin conexión no disponible' }).first();
+    await page.addLocatorHandler(offlineNotice, () => offlineNotice.locator('button[class*="close-button"]').click());
     const problems = new Set<string>();
     page.on('pageerror', error => problems.add(error.message.slice(0, 300)));
     page.on('response', async response => {
