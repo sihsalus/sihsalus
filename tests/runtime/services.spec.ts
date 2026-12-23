@@ -59,7 +59,7 @@ test('prepare the staff and the patients', async ({ context }) => {
     soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
     imagenes: ['SIHSALUS Login', 'Provider'],
   }, { imagenes: imagingServiceGrant });
-  await json(api, `provider/${users.imagenes.provider}`, { attributes: [{ attributeType: registrationAttribute, value: 'CMP 12345' }] });
+  await json(api, `provider/${users.imagenes.provider}/attribute`, { attributeType: registrationAttribute, value: 'CMP 12345' });
   const visitType = (await json(api, 'visittype?v=default')).results[0].uuid;
   const createPatient = async (givenName: string, birthdate: string, visitStart: string) => {
     const { identifier } = await json(api, `idgen/identifiersource/${medicalRecordSource}/identifier`, {});
@@ -646,7 +646,8 @@ test('support registers and corrects a patient with the data of MINSA', async ({
     expect.soft((report.choices as any[]).every(({ checked }) => !checked), 'nothing is replaced without choosing it').toBe(true);
     await main.locator('label').filter({ hasText: /Apellido materno/ }).first().click();
     await main.getByRole('button', { name: 'Actualizar 1 dato' }).click();
-    await main.getByText('Datos actualizados').first().waitFor({ timeout: 60_000 });
+    await page.getByText('Datos actualizados').first().waitFor({ timeout: 60_000 });
+    await main.getByText('1 dato distinto').first().waitFor({ timeout: 60_000 });
     await page.waitForTimeout(2000);
     report.corrected = clean(await main.innerText());
     await shot(page, 'minsa-corrected', true);
