@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -189,7 +189,24 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
   await open('nutrition', /Crecimiento y nutrición/, /^(Agregar|Añadir)$/);
   await open('anemia', /Crecimiento y nutrición/, /Registrar datos de crecimiento|Registrar entregas/);
   await open('vaccine', /Vacunación/, /Registrar inmunizaciones|Actualizar/);
+});
 
+// Fills and saves as the given user, then confirms on the server and after reopening the chart.
+async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: string, problems: string[], prefix: string) {
+  const writes: string[] = [];
+  page.on('response', response => {
+    if (['POST', 'PUT'].includes(response.request().method()) && response.url().includes('/ws/')) {
+      writes.push(`${response.request().method()} ${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  const observe = async (entry: Record<string, unknown>, name: string) => {
+    await page.waitForTimeout(2500);
+    entry.messages = (await page.locator('.cds--inline-notification,.cds--actionable-notification,.cds--toast-notification,.cds--form-requirement').allInnerTexts())
+      .map(text => text.trim()).filter(Boolean);
+    await page.screenshot({ path: path.join(output, `${prefix}-save-${name}-pressed.png`) });
+    await page.waitForTimeout(6000);
+    entry.writes = writes.splice(0);
+  };
   // Fill, save, then confirm on the server and after reloading the chart.
   const saves: Array<Record<string, unknown>> = [];
   const save = async (name: string, run: (entry: Record<string, unknown>) => Promise<void>) => {
@@ -203,8 +220,8 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     }
     entry.problems = [...new Set(problems)];
     entry.notices = await page.locator('[role=alert],[role=status],.cds--form-requirement').allInnerTexts().catch(() => []);
-    await page.screenshot({ path: path.join(output, `save-${name}.png`) });
-    fs.writeFileSync(path.join(output, 'saves.json'), JSON.stringify(saves, null, 2));
+    await page.screenshot({ path: path.join(output, `${prefix}-save-${name}.png`) });
+    fs.writeFileSync(path.join(output, `${prefix}-saves.json`), JSON.stringify(saves, null, 2));
   };
   const chart = `/openmrs/spa/patient/${patientUuid}/chart/cred-dashboard`;
 
@@ -215,15 +232,15 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     for (const [field, value] of Object.entries({ temperature: '36.8', weight: '7.4', height: '66', headCircumference: '42.3' })) {
       await page.locator(`input[id$="-${field}"]`).fill(value);
     }
-    await page.screenshot({ path: path.join(output, 'save-growth-filled.png') });
+    await page.screenshot({ path: path.join(output, `${prefix}-save-growth-filled.png`) });
     await page.getByRole('button', { name: /Guardar y cerrar/ }).click();
-    await page.waitForTimeout(8000);
+    await observe(entry, 'growth');
     entry.stored = (await json(api, `obs?patient=${patientUuid}&v=custom:(display,value,interpretation)&limit=50`)).results;
     await page.reload();
     await page.getByRole('tab', { name: /Crecimiento y nutrición/ }).click({ timeout: 60_000 });
     await page.waitForTimeout(8000);
     entry.shownAfterReload = /7[.,]4/.test(await page.locator('body').innerText());
-    await page.screenshot({ path: path.join(output, 'save-growth-reopened.png'), fullPage: true });
+    await page.screenshot({ path: path.join(output, `${prefix}-save-growth-reopened.png`), fullPage: true });
   });
 
   await save('vaccine', async entry => {
@@ -239,9 +256,9 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
       entry.doses = await page.getByRole('option').allInnerTexts();
       await page.getByRole('option').first().click();
     }
-    await page.screenshot({ path: path.join(output, 'save-vaccine-filled.png') });
+    await page.screenshot({ path: path.join(output, `${prefix}-save-vaccine-filled.png`) });
     await page.getByRole('button', { name: 'Guardar', exact: true }).click();
-    await page.waitForTimeout(8000);
+    await observe(entry, 'vaccine');
     const bundle = await (await api.get(`/openmrs/ws/fhir2/R4/Immunization?patient=${patientUuid}`)).json();
     entry.stored = (bundle.entry ?? []).map(({ resource }: any) => ({
       vaccine: resource.vaccineCode?.coding?.[0]?.display ?? resource.vaccineCode?.text,
@@ -252,7 +269,7 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     await page.getByRole('tab', { name: /Vacunación/ }).click({ timeout: 60_000 });
     await page.waitForTimeout(8000);
     entry.shownAfterReload = /pentavalente/i.test(await page.locator('main').innerText());
-    await page.screenshot({ path: path.join(output, 'save-vaccine-reopened.png'), fullPage: true });
+    await page.screenshot({ path: path.join(output, `${prefix}-save-vaccine-reopened.png`), fullPage: true });
   });
 
   await save('control', async entry => {
@@ -263,25 +280,21 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     entry.forms = (await page.locator('label, h1, h2, h3, h4, h5').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(-80);
     entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean);
   });
-});
+}
 
 // An administrator bypasses every privilege, so these users show what staff see.
-const renamed = [
-  'app:hoja.clinica.crecimientoDesarrollo',
-  'app:hoja.clinica.crecimientoDesarrollo.editar',
-  'app:hoja.clinica.atencionNeonatal',
-  'app:hoja.clinica.atencionNeonatal.editar',
-];
 const contract: string[] = JSON.parse(fs.readFileSync(new URL('./cred-profile.json', import.meta.url), 'utf8'));
+// Mirrors the grants proposed for the shared clinical role in sihsalus-content.
+const clinicalCred = ['antecedentes', 'cursoVida', 'estimulacionTemprana', 'inmunizaciones', 'ninoSano', 'nutricion']
+  .flatMap(name => [`app:hoja.clinica.cred.${name}`, `app:hoja.clinica.cred.${name}.editar`]);
 const profiles = [
-  { name: 'cred-actual', privileges: contract, roles: ['SIHSALUS Login', 'Provider'] },
-  { name: 'cred-corregido', privileges: [...contract, ...renamed], roles: ['SIHSALUS Login', 'Provider'] },
-  { name: 'enfermera', privileges: null, roles: ['SIHSALUS Login', 'Provider', 'Enfermera'] },
+  { name: 'cred', privileges: contract, roles: ['SIHSALUS Login', 'Provider'] },
+  { name: 'enfermera', privileges: clinicalCred, roles: ['SIHSALUS Login', 'Provider', 'Enfermera'] },
 ];
 
 for (const profile of profiles) {
   test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
     const admin = context.request;
     for (const password of passwords) {
@@ -303,7 +316,7 @@ for (const profile of profiles) {
     report.missingRoles = profile.roles.filter(name => !roles.has(name));
     if (profile.privileges) {
       const known = await all('privilege');
-      report.undefinedPrivileges = [...new Set([...profile.privileges, ...renamed])].filter(name => !known.has(name));
+      report.undefinedPrivileges = profile.privileges.filter(name => !known.has(name));
       for (const name of profile.privileges.filter(name => !known.has(name))) {
         known.set(name, (await json(admin, 'privilege', { name, description: 'Synthetic CRED runtime check' })).uuid);
       }
@@ -368,6 +381,7 @@ for (const profile of profiles) {
           await page.screenshot({ path: path.join(output, `profile-${profile.name}-tab${index}.png`), fullPage: true });
         }
       }
+      await saveAndReopen(page, admin, patientUuid, problems, profile.name);
     } catch (error) {
       report.failed = String(error).slice(0, 600);
     }

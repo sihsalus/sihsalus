@@ -15,6 +15,10 @@ on:
         description: Also open the CRED dashboards for a synthetic child
         type: boolean
         default: false
+      frontend_ref:
+        description: Build this sihsalus-frontend branch instead of the pinned image (disposable run only)
+        type: string
+        default: ''
       backend_digest:
         description: 'Published SIHSalus backend sha256 digest; empty selects latest'
         type: string
@@ -79,6 +83,18 @@ jobs:
       - name: Install Chromium and its system dependencies
         working-directory: tests/runtime
         run: npx playwright install --with-deps chromium
+      - name: Build the requested frontend branch
+        if: inputs.frontend_ref
+        env:
+          BUILDX_BUILDER: default
+          FRONTEND_REF: ${{ inputs.frontend_ref }}
+        run: |
+          [[ "$FRONTEND_REF" =~ ^[A-Za-z0-9._/-]+$ ]]
+          git clone --quiet --depth 1 --branch "$FRONTEND_REF" https://github.com/sihsalus/sihsalus-frontend.git "$RUNNER_TEMP/frontend"
+          git -C "$RUNNER_TEMP/frontend" rev-parse HEAD
+          docker build --quiet --target secure-init --tag sihsalus-frontend-candidate:local "$RUNNER_TEMP/frontend"
+          echo 'BUILDX_BUILDER=default' >> "$GITHUB_ENV"
+          echo 'FRONTEND_SOURCE_IMAGE=sihsalus-frontend-candidate:local' >> "$GITHUB_ENV"
       - name: Start actual core images and verify browser login
         env:
           SMOKE_CRED: ${{ inputs.cred || false }}
