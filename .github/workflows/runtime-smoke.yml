@@ -15,6 +15,10 @@ on:
         description: Also open the CRED dashboards for a synthetic child
         type: boolean
         default: false
+      photos:
+        description: Also add photos and files as several staff profiles
+        type: boolean
+        default: false
       tour:
         description: Also open every module and patient dashboard
         type: boolean
@@ -69,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        authentication: ${{ fromJSON(inputs.cred && '["local"]' || '["local","keycloak"]') }}
+        authentication: ${{ fromJSON((inputs.cred || inputs.photos) && '["local"]' || '["local","keycloak"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,6 +108,7 @@ jobs:
       - name: Start actual core images and verify browser login
         env:
           SMOKE_CRED: ${{ inputs.cred || false }}
+          SMOKE_PHOTOS: ${{ inputs.photos || false }}
           SMOKE_TOUR: ${{ inputs.tour || false }}
           AUTHENTICATION_MODE: ${{ matrix.authentication }}
           BACKEND_DIGEST: ${{ needs.images.outputs.backend_digest }}

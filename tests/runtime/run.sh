@@ -168,4 +168,10 @@ if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
   SMOKE_STATE="$STATE" SMOKE_SPEC=cred.spec.ts CRED_OUTPUT="$EVIDENCE/cred" \
     timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
 fi
+if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
+  STAGE=photos
+  echo "Runtime smoke ($MODE): add photos and files in every place that accepts them"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
+    timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1
+fi
 STAGE=complete
