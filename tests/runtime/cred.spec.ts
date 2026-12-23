@@ -193,7 +193,13 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
 
 // Fills and saves as the given user, then confirms on the server and after reopening the chart.
 async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: string, problems: string[], prefix: string) {
+  page.setDefaultTimeout(45_000);
   const writes: string[] = [];
+  // The offline worker answers 503 when its own fetch fails; keep the browser's reason.
+  const networkFailures: string[] = [];
+  page.context().on('requestfailed', request => {
+    networkFailures.push(`${request.failure()?.errorText} ${request.serviceWorker() ? 'worker ' : ''}${new URL(request.url()).pathname}`);
+  });
   page.on('response', response => {
     if (['POST', 'PUT'].includes(response.request().method()) && response.url().includes('/ws/')) {
       writes.push(`${response.request().method()} ${response.status()} ${new URL(response.url()).pathname}`);
@@ -219,6 +225,7 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
       entry.failed = String(error).slice(0, 600);
     }
     entry.problems = [...new Set(problems)];
+    entry.networkFailures = [...new Set(networkFailures.splice(0))];
     entry.notices = await page.locator('[role=alert],[role=status],.cds--form-requirement').allInnerTexts().catch(() => []);
     await page.screenshot({ path: path.join(output, `${prefix}-save-${name}.png`) });
     fs.writeFileSync(path.join(output, `${prefix}-saves.json`), JSON.stringify(saves, null, 2));
@@ -228,7 +235,8 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
   await save('growth', async entry => {
     await page.goto(chart);
     await page.getByRole('tab', { name: /Crecimiento y nutrición/ }).click({ timeout: 60_000 });
-    await page.getByRole('button', { name: /Registrar datos de crecimiento/ }).click();
+    // The empty state names the action; once there are measurements the card only says "Agregar".
+    await page.getByRole('tabpanel').getByRole('button', { name: /Registrar datos de crecimiento|^Agregar$/ }).first().click();
     for (const [field, value] of Object.entries({ temperature: '36.8', weight: '7.4', height: '66', headCircumference: '42.3' })) {
       await page.locator(`input[id$="-${field}"]`).fill(value);
     }
@@ -254,7 +262,7 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
     if (await page.locator('#sequence').count()) {
       await page.locator('#sequence').getByRole('combobox').click();
       entry.doses = await page.getByRole('option').allInnerTexts();
-      await page.getByRole('option').first().click();
+      await page.getByRole('option').nth(prefix === 'cred' ? 0 : 1).click();
     }
     await page.screenshot({ path: path.join(output, `${prefix}-save-vaccine-filled.png`) });
     await page.getByRole('button', { name: 'Guardar', exact: true }).click();
@@ -280,6 +288,38 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
     entry.forms = (await page.locator('label, h1, h2, h3, h4, h5').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(-80);
     entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean);
   });
+  if (prefix !== 'cred') return;
+
+  // Every form offered for this control must open with its fields.
+  const startControl = async () => {
+    await page.goto(chart);
+    await page.getByRole('button', { name: /Abrir formularios del control/ }).first().click();
+    await page.getByRole('button', { name: /Empezar Control/ }).click();
+    await page.getByRole('row').filter({ hasText: 'Nunca' }).first().waitFor();
+  };
+  await startControl();
+  const names = (await page.getByRole('row').filter({ hasText: 'Nunca' }).allInnerTexts())
+    .map(text => text.split(/[\t\n]/)[0].trim()).filter(Boolean);
+  const forms: Array<Record<string, unknown>> = [];
+  for (const [index, name] of names.entries()) {
+    problems.length = 0;
+    const form: Record<string, unknown> = { name };
+    forms.push(form);
+    try {
+      await startControl();
+      await page.getByRole('row').filter({ hasText: name }).first().getByText(name, { exact: true }).click();
+      await page.waitForTimeout(9000);
+      form.labels = (await page.locator('form label, form legend').allInnerTexts()).map(text => text.trim()).filter(Boolean);
+      form.notices = (await page.locator('.cds--inline-notification,.cds--toast-notification').allInnerTexts()).map(text => text.trim());
+      form.save = await page.getByRole('button', { name: /^Guardar/ }).count();
+    } catch (error) {
+      form.failed = String(error).slice(0, 400);
+    }
+    form.problems = [...new Set(problems)];
+    form.networkFailures = [...new Set(networkFailures.splice(0))];
+    await page.screenshot({ path: path.join(output, `control-form-${String(index + 1).padStart(2, '0')}.png`) });
+    fs.writeFileSync(path.join(output, 'control-forms.json'), JSON.stringify(forms, null, 2));
+  }
 }
 
 // An administrator bypasses every privilege, so these users show what staff see.
@@ -294,7 +334,7 @@ const profiles = [
 
 for (const profile of profiles) {
   test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
-    test.setTimeout(900_000);
+    test.setTimeout(1_500_000);
     const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
     const admin = context.request;
     for (const password of passwords) {
@@ -438,7 +478,7 @@ test('System tour', async ({ page, context }) => {
     'home', 'home/appointments', 'home/service-queues', 'home/patient-lists', 'home/billing', 'home/care-logbook',
     'home/case-monitoring', 'home/tamizajes', 'home/ward', 'admission', 'bed-management', 'billable-services', 'blood-bank',
     'cohort-builder', 'cost-structure', 'dispensing', 'emergency', 'forms', 'form-builder', 'fua-request', 'indicators',
-    'interconsultas', 'laboratory', 'odontologia', 'offline-tools', 'vaccine-scheduling-builder', 'patient-registration',
+    'home/interconsultas', 'home/laboratory', 'odontologia', 'offline-tools', 'vaccine-scheduling-builder', 'patient-registration',
     'search', 'recent-patients', 'referrals', 'reports', 'staff-scheduling', 'stock-management', 'system-administration',
   ]) await visit(route, route.replaceAll('/', '-'));
   await page.setViewportSize(viewports.desktop);
