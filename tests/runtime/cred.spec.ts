@@ -52,7 +52,7 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
   fs.writeFileSync(path.join(output, 'catalog.json'), JSON.stringify(catalog, null, 2));
   const location = ((await json(api, 'session')).sessionLocation ?? catalog.loginLocations[0] ?? catalog.locations[0])?.uuid;
   expect(location, 'a fresh installation must offer at least one location').toBeTruthy();
-  await json(api, 'session', { sessionLocation: location });
+  await json(api, 'session', { sessionLocation: location, locale: 'es' });
 
   const birthdate = new Date(Date.now() - 183 * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const { identifier } = await json(api, 'idgen/identifiersource/8549f706-7e85-4c1d-9424-217d50a2988b/identifier', {});
@@ -63,6 +63,18 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
       birthdate,
       names: [{ givenName: 'Sintetica', familyName: 'Prueba', preferred: true }],
     },
+  });
+
+  // Without the program most CRED panels only say that it is not active.
+  const programs = (await json(api, 'program?v=custom:(uuid,name)')).results as Array<{ uuid: string; name: string }>;
+  fs.writeFileSync(path.join(output, 'programs.json'), JSON.stringify(programs, null, 2));
+  const program = programs.find(({ name }) => /niñ[oa] sano|cred/i.test(name));
+  expect(program, 'the content package must define the CRED program').toBeTruthy();
+  await json(api, 'programenrollment', {
+    patient: patient.uuid,
+    program: program!.uuid,
+    dateEnrolled: birthdate,
+    location,
   });
 
   const findings: Array<Record<string, unknown>> = [];
@@ -83,16 +95,43 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
       await page.waitForLoadState('networkidle', { timeout: 90_000 }).catch(() => (current.idle = false));
       await page.waitForTimeout(3000);
       current.url = new URL(page.url()).pathname.replace(patient.uuid, ':patient');
-      Object.assign(
-        current,
-        await page.evaluate(() => ({
-          headings: [...document.querySelectorAll('h1,h2,h3,h4')].map(h => h.textContent?.trim()).filter(Boolean).slice(0, 40),
-          horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      const capture = async (name: string) => {
+        const state = await page.evaluate(() => ({
+          headings: [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(h => h.textContent?.trim()).filter(Boolean).slice(0, 40),
+          // Panels wider than the screen that no scroll container gives access to.
+          clipped: [...document.querySelectorAll<HTMLElement>('main h1,main h2,main h3,main h4,main h5,main table,main button')]
+            .filter(element => element.getBoundingClientRect().right > window.innerWidth + 1)
+            .filter(element => {
+              for (let node = element.parentElement; node; node = node.parentElement) {
+                if (['auto', 'scroll'].includes(getComputedStyle(node).overflowX) && node.getBoundingClientRect().right <= window.innerWidth + 1) return false;
+              }
+              return true;
+            })
+            .map(element => `${element.tagName} ${element.textContent?.trim().slice(0, 40)}`)
+            .slice(0, 15),
           untranslated: [...new Set(document.body.innerText.match(/\b[a-z]+[A-Z][A-Za-z]{3,}\b/g) ?? [])].slice(0, 30),
           errorTexts: [...document.body.innerText.matchAll(/^.*\b(Error|error)\b.*$/gm)].map(m => m[0]).slice(0, 10),
-        })),
-      );
-      await page.screenshot({ path: path.join(output, `${dashboard}-${device}.png`), fullPage: true });
+        }));
+        ((current.views ??= []) as unknown[]).push({ name, ...state });
+        await page.screenshot({ path: path.join(output, `${name}-${device}.png`), fullPage: true });
+      };
+      await capture(dashboard);
+      const tabs = page.getByRole('tab');
+      for (let index = 1; index < (await tabs.count()); index += 1) {
+        await tabs.nth(index).click();
+        await page.waitForTimeout(3000);
+        await capture(`${dashboard}-tab${index}`);
+      }
+      if (dashboard === 'well-child-care-dashboard') {
+        // Checks the layout fix proposed for the shared tabbed dashboard on the real page.
+        await tabs.first().click();
+        await page.addStyleTag({
+          content: '[data-extension-slot-name="cred-following-slot"]{grid-template-columns:minmax(0,1fr)!important}' +
+            '[data-extension-slot-name="cred-following-slot"]>*{min-width:0!important}',
+        });
+        await page.waitForTimeout(2000);
+        await capture(`${dashboard}-with-fix`);
+      }
       fs.writeFileSync(path.join(output, 'findings.json'), JSON.stringify(findings, null, 2));
     }
   }
