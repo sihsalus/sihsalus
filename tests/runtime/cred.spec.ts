@@ -139,6 +139,7 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
 });
 
 test('CRED forms open for the enrolled child', async ({ page, context }) => {
+  test.skip(process.env.SMOKE_TOUR === 'true', 'the tour only needs the synthetic child');
   test.setTimeout(600_000);
   const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
   const api = context.request;
@@ -485,6 +486,7 @@ const profiles = [
 
 for (const profile of profiles) {
   test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
+    test.skip(process.env.SMOKE_TOUR === 'true', 'the tour only needs the synthetic child');
     test.setTimeout(2_700_000);
     const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
     const admin = context.request;
@@ -589,7 +591,7 @@ for (const profile of profiles) {
 // Every other module and every patient dashboard: render, screenshot, and record what looks wrong.
 test('System tour', async ({ page, context }) => {
   test.skip(process.env.SMOKE_TOUR !== 'true', 'only when the whole system has to be reviewed');
-  test.setTimeout(1_800_000);
+  test.setTimeout(3_600_000);
   const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
   const api = context.request;
   for (const password of passwords) {
@@ -611,7 +613,7 @@ test('System tour', async ({ page, context }) => {
   });
   const report: Array<Record<string, unknown>> = [];
   const visit = async (route: string, name: string) => {
-    for (const [device, size] of Object.entries(viewports)) {
+    for (const [device, size] of Object.entries({ ...viewports, ...smallViewports })) {
       problems.length = 0;
       const entry: Record<string, unknown> = { name, device };
       report.push(entry);
