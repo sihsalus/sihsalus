@@ -92,7 +92,9 @@ jobs:
           [[ "$FRONTEND_REF" =~ ^[A-Za-z0-9._/-]+$ ]]
           git clone --quiet --depth 1 --branch "$FRONTEND_REF" https://github.com/sihsalus/sihsalus-frontend.git "$RUNNER_TEMP/frontend"
           git -C "$RUNNER_TEMP/frontend" rev-parse HEAD
-          docker build --quiet --target secure-init --tag sihsalus-frontend-candidate:local "$RUNNER_TEMP/frontend"
+          docker build --quiet --target secure-init --tag sihsalus-frontend-candidate:local \
+            --build-arg "GIT_SHA=$(git -C "$RUNNER_TEMP/frontend" rev-parse HEAD)" "$RUNNER_TEMP/frontend"
+          docker image inspect sihsalus-frontend-candidate:local --format '{{join .Config.Env "\n"}}' | grep -E '^GIT_SHA=[0-9a-f]{40}$'
           echo 'BUILDX_BUILDER=default' >> "$GITHUB_ENV"
           echo 'FRONTEND_SOURCE_IMAGE=sihsalus-frontend-candidate:local' >> "$GITHUB_ENV"
       - name: Start actual core images and verify browser login
