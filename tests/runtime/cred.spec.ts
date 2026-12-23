@@ -264,3 +264,114 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean);
   });
 });
+
+// An administrator bypasses every privilege, so these users show what staff see.
+const renamed = [
+  'app:hoja.clinica.crecimientoDesarrollo',
+  'app:hoja.clinica.crecimientoDesarrollo.editar',
+  'app:hoja.clinica.atencionNeonatal',
+  'app:hoja.clinica.atencionNeonatal.editar',
+];
+const contract: string[] = JSON.parse(fs.readFileSync(new URL('./cred-profile.json', import.meta.url), 'utf8'));
+const profiles = [
+  { name: 'cred-actual', privileges: contract, roles: ['SIHSALUS Login', 'Provider'] },
+  { name: 'cred-corregido', privileges: [...contract, ...renamed], roles: ['SIHSALUS Login', 'Provider'] },
+  { name: 'enfermera', privileges: null, roles: ['SIHSALUS Login', 'Provider', 'Enfermera'] },
+];
+
+for (const profile of profiles) {
+  test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
+    test.setTimeout(600_000);
+    const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
+    const admin = context.request;
+    for (const password of passwords) {
+      const basic = Buffer.from(`admin:${password}`).toString('base64');
+      const response = await admin.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
+      if (response.ok() && (await response.json()).authenticated) break;
+    }
+    const all = async (resource: string) => {
+      const found = new Map<string, string>();
+      for (let start = 0; ; start += 50) {
+        const page = (await json(admin, `${resource}?v=custom:(uuid,name,display)&limit=50&startIndex=${start}`)).results;
+        page.forEach((item: any) => found.set(item.name ?? item.display, item.uuid));
+        if (page.length < 50) return found;
+      }
+    };
+    const report: Record<string, unknown> = { profile: profile.name };
+    const roles = await all('role');
+    const roleUuids = profile.roles.filter(name => roles.has(name)).map(name => roles.get(name)!);
+    report.missingRoles = profile.roles.filter(name => !roles.has(name));
+    if (profile.privileges) {
+      const known = await all('privilege');
+      report.undefinedPrivileges = [...new Set([...profile.privileges, ...renamed])].filter(name => !known.has(name));
+      for (const name of profile.privileges.filter(name => !known.has(name))) {
+        known.set(name, (await json(admin, 'privilege', { name, description: 'Synthetic CRED runtime check' })).uuid);
+      }
+      const role = await json(admin, 'role', {
+        name: `Prueba ${profile.name}`,
+        description: 'Synthetic CRED runtime check',
+        privileges: profile.privileges.map(name => ({ uuid: known.get(name) })),
+      });
+      roleUuids.push(role.uuid);
+    }
+    const password = `Sintetica-${Date.now()}aA1`;
+    const username = `prueba.${profile.name}`;
+    const user = await json(admin, 'user', {
+      username,
+      password,
+      person: { gender: 'F', names: [{ givenName: 'Prueba', familyName: 'Perfil' }] },
+      roles: roleUuids.map(uuid => ({ uuid })),
+    });
+    await json(admin, 'provider', { person: user.person.uuid, identifier: username });
+    const location = (await json(admin, 'location?tag=Login%20Location&v=default')).results[0]?.uuid ??
+      (await json(admin, 'location?v=default&limit=1')).results[0].uuid;
+
+    const own = await browser.newContext({ baseURL, viewport: viewports.desktop });
+    const page = await own.newPage();
+    const problems: string[] = [];
+    page.on('pageerror', error => problems.push(error.message.slice(0, 300)));
+    page.on('response', response => {
+      if (response.status() >= 400 && response.url().includes('/openmrs/')) {
+        problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
+      }
+    });
+    const write = () => {
+      report.problems = [...new Set(problems)];
+      fs.writeFileSync(path.join(output, `profile-${profile.name}.json`), JSON.stringify(report, null, 2));
+    };
+    try {
+      const basic = Buffer.from(`${username}:${password}`).toString('base64');
+      const session = await own.request.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
+      report.authenticated = (await session.json()).authenticated;
+      await json(own.request, 'session', { sessionLocation: location, locale: 'es' });
+      const views: Array<Record<string, unknown>> = [];
+      report.views = views;
+      for (const dashboard of ['Patient%20Summary', 'cred-dashboard', 'neonatal-care-dashboard']) {
+        await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/${dashboard}`);
+        await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => undefined);
+        await page.waitForTimeout(4000);
+        const text = async (role: 'link' | 'tab' | 'button') =>
+          (await page.getByRole(role).allInnerTexts()).map(value => value.trim()).filter(Boolean);
+        const view: Record<string, unknown> = {
+          dashboard,
+          url: new URL(page.url()).pathname.replace(patientUuid, ':patient'),
+          links: await text('link'),
+          tabs: await text('tab'),
+          buttons: await text('button'),
+        };
+        views.push(view);
+        await page.screenshot({ path: path.join(output, `profile-${profile.name}-${dashboard.replace('%20', '-')}.png`), fullPage: true });
+        write();
+        for (let index = 1; dashboard === 'cred-dashboard' && index < (await page.getByRole('tab').count()); index += 1) {
+          await page.getByRole('tab').nth(index).click();
+          await page.waitForTimeout(3000);
+          await page.screenshot({ path: path.join(output, `profile-${profile.name}-tab${index}.png`), fullPage: true });
+        }
+      }
+    } catch (error) {
+      report.failed = String(error).slice(0, 600);
+    }
+    write();
+    await own.close();
+  });
+}
