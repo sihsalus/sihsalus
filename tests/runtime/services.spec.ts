@@ -15,6 +15,8 @@ const readPatients = (): Record<string, { uuid: string; visit: string }> => JSON
 const labTests = '020e5471-8750-44f6-82dd-af6d8eb63544';
 const testOrderType = '52a447d3-a64a-11e3-9aeb-50e549534c5e';
 const imagingOrderType = 'f9c5d0b8-8b5a-11e5-8e9b-12345678a01a';
+const radiographs = '1ac7b421-f14e-49bd-b93a-70c1162b0eea';
+const registrationAttribute = '0da4d3db-4385-40de-a4b0-fd8d89c4ec10';
 const ordersEncounterType = '39da3525-afe4-45ff-8977-c53b7b359158';
 const outpatientCare = '6f0c9a92-6f24-11e3-af88-005056821db0';
 const unknownEncounterRole = 'a0b03050-c99b-11e0-9572-0800200c9a66';
@@ -37,6 +39,14 @@ async function settle(page: Page) {
   await page.waitForTimeout(1500);
 }
 
+// No role of the content package attends the imaging service yet: this is what the page needs.
+const imagingServiceGrant = [
+  'app:home', 'app:home.imagenes', 'app:home.imagenes.editar', 'View Navigation Menu', 'Get Patients', 'View Patients', 'Get Patient Identifiers',
+  'View Patient Identifiers', 'Get Locations', 'View Locations', 'Get Providers', 'Get Concepts', 'View Concepts', 'Get Visits', 'Get Encounters',
+  'View Encounters', 'Get Observations', 'View Observations', 'Add Observations', 'Edit Observations', 'Get Orders', 'View Orders', 'Edit Orders',
+  'Get Order Types', 'View Order Types', 'Get Care Settings',
+];
+
 test('prepare the staff and the patients', async ({ context }) => {
   test.setTimeout(400_000);
   const api = context.request;
@@ -47,7 +57,9 @@ test('prepare the staff and the patients', async ({ context }) => {
     admision: ['SIHSALUS Login', 'Provider', 'Admision'],
     farmacia: ['SIHSALUS Login', 'Provider', 'Farmacia'],
     soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
-  });
+    imagenes: ['SIHSALUS Login', 'Provider'],
+  }, { imagenes: imagingServiceGrant });
+  await json(api, `provider/${users.imagenes.provider}`, { attributes: [{ attributeType: registrationAttribute, value: 'CMP 12345' }] });
   const visitType = (await json(api, 'visittype?v=default')).results[0].uuid;
   const createPatient = async (givenName: string, birthdate: string, visitStart: string) => {
     const { identifier } = await json(api, `idgen/identifiersource/${medicalRecordSource}/identifier`, {});
@@ -95,6 +107,15 @@ test('prepare the staff and the patients', async ({ context }) => {
     certainty: 'PROVISIONAL', rank: 1,
   });
 
+  // And an X-ray that the imaging service has not performed.
+  const exams = (await json(api, `concept/${radiographs}?v=custom:(setMembers:(uuid,display))`)).setMembers as Array<{ uuid: string; display: string }>;
+  const exam = exams.find(({ display }) => /rodilla/i.test(display)) ?? exams[0];
+  const imagingOrder = await json(api, 'order', {
+    type: 'order', orderType: imagingOrderType, patient: patients.orders.uuid, concept: exam.uuid, encounter: oldEncounter.uuid,
+    orderer: doctor, careSetting: outpatientCare, urgency: 'STAT', dateActivated: hoursAgo(2 * 24), orderReasonNonCoded: 'Descartar fractura',
+    instructions: `Cayó de una escalera ||priorityUuid:${priorities.urgent}||`,
+  });
+
   // Triage, then a control with other measurements: two records of the same shift.
   const at = (hours: number, values: Entry) => Object.entries(values).map(([name, value]) => ({
     concept: vitals[name as keyof typeof vitals], value, obsDatetime: hoursAgo(hours),
@@ -106,7 +127,11 @@ test('prepare the staff and the patients', async ({ context }) => {
       : { temperature: 38.6, pulse: 118 }));
     await createEncounter(patient, hoursAgo(1), users.enfermera.provider, at(1, adult ? { weight: 62, height: 158 } : { weight: 12.1, height: 86 }));
   }
-  save('prepared', { tests: tests.length, oldTest, oldOrder: { uuid: oldOrder.uuid, orderNumber: oldOrder.orderNumber, dateActivated: oldOrder.dateActivated } });
+  save('prepared', {
+    tests: tests.length, oldTest, exam, oldEncounter: oldEncounter.uuid, exams: exams.length,
+    oldOrder: { uuid: oldOrder.uuid, orderNumber: oldOrder.orderNumber, dateActivated: oldOrder.dateActivated },
+    imagingOrder: { uuid: imagingOrder.uuid, orderNumber: imagingOrder.orderNumber },
+  });
 });
 
 // ---------- Home page ----------
@@ -177,7 +202,7 @@ test('a doctor orders a laboratory test and an X-ray', async ({ browser }) => {
     await page.getByRole('heading', { name: /^Órdenes de laboratorio \(1\)/ }).waitFor();
 
     await basketPanel(page, /^Órdenes de imágenes médicas \(/).getByRole('button', { name: 'Agregar', exact: true }).click();
-    const search = page.getByRole('searchbox').filter({ visible: true }).last();
+    const search = page.getByPlaceholder('Buscar en Órdenes de imágenes médicas');
     await search.waitFor();
     await page.waitForTimeout(3000);
     report.beforeTyping = clean(await search.locator('xpath=ancestor::div[4]').innerText()).slice(0, 400);
@@ -269,11 +294,12 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
     await panel.getByText(oldOrder.orderNumber, { exact: true }).waitFor();
     report.details = clean(await panel.innerText()).slice(0, 3000);
     await checkLayout(page, 'laboratory-pending', 'body');
-    const without = panel.getByRole('checkbox', { name: /pendientes? de los 30 días previos/ });
-    report.previousOrders = clean(await panel.locator('label').filter({ hasText: /30 días previos/ }).innerText());
-    await without.uncheck({ force: true });
+    // The box itself is hidden: people press its text.
+    const previousOrders = panel.locator('label').filter({ hasText: /30 días previos/ });
+    report.previousOrders = clean(await previousOrders.innerText());
+    await previousOrders.click();
     await expect.soft(panel.getByText(oldOrder.orderNumber, { exact: true }), 'today only').toHaveCount(0);
-    await without.check({ force: true });
+    await previousOrders.click();
     await patientRow.waitFor();
 
     /** The actions of the old order, among the others of the patient. */
@@ -318,11 +344,69 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
   });
 });
 
+// ---------- Imaging service ----------
+test('the imaging service performs an X-ray and reports it', async ({ browser }) => {
+  test.setTimeout(900_000);
+  await asStaff(browser, 'imagenes', 'imaging-service', async ({ page, admin, report }) => {
+    const { exam, imagingOrder, oldEncounter } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
+    const observations = async () => (await json(admin, `encounter/${oldEncounter}?v=custom:(obs:(uuid,display,order:(uuid)))`)).obs;
+    const before = await observations();
+    await page.goto(`${spa}/home/imaging`);
+    const panel = page.getByRole('tabpanel').filter({ visible: true });
+    const row = panel.getByRole('row').filter({ hasText: exam.display }).first();
+    await row.waitFor({ timeout: 90_000 });
+    await settle(page);
+    report.tabs = (await page.getByRole('tab').allInnerTexts()).map(clean);
+    report.row = clean(await row.innerText());
+    expect.soft(report.row).toContain('Descartar fractura');
+    expect.soft(report.row).toContain('Urgente');
+    expect.soft(report.row, 'the internal mark of the priority is not shown').not.toContain('||');
+    await checkLayout(page, 'imaging-to-perform');
+
+    await row.getByRole('button', { name: /^Rechazar|^Más opciones/ }).first().click();
+    report.options = (await page.getByRole('menuitem').filter({ visible: true }).allInnerTexts()).map(clean);
+    await page.keyboard.press('Escape');
+    await row.getByRole('button', { name: /^Marcar como realizado/ }).click();
+    await page.getByText('Examen realizado. Ahora está por informar.').first().waitFor();
+    await page.getByRole('tab', { name: /^Por informar/ }).click();
+    await row.waitFor();
+    await checkLayout(page, 'imaging-to-report');
+    await row.getByRole('button', { name: /^Escribir informe/ }).click();
+    await page.locator('#imaging-report-findings').waitFor();
+    await page.getByRole('button', { name: 'Guardar informe' }).click();
+    await page.getByText('Escriba los hallazgos').first().waitFor();
+    await checkLayout(page, 'imaging-report-form', 'body');
+    await page.locator('#imaging-report-findings').fill('Trazo de fractura en el platillo tibial externo.\nEspacio articular conservado.');
+    await page.locator('#imaging-report-diagnosis').fill('Fractura de platillo tibial externo');
+    await page.getByRole('button', { name: 'Guardar informe' }).click();
+    await page.getByText('Informe guardado').first().waitFor();
+    report.afterSaving = await messages(page);
+
+    await page.getByRole('tab', { name: 'Terminados' }).click();
+    await row.waitFor();
+    report.finishedRow = clean(await row.innerText());
+    await row.getByRole('button', { name: /^Ver informe/ }).click();
+    const modal = page.locator('.cds--modal-container').filter({ visible: true });
+    await modal.getByText('Fractura de platillo tibial externo').waitFor();
+    report.printed = clean(await modal.innerText());
+    expect.soft(report.printed, 'the author signs the report').toContain('Perfil imagenes');
+    expect.soft(report.printed, 'with the registration number').toContain('CMP 12345');
+    await checkLayout(page, 'imaging-report', 'body');
+
+    report.saved = await json(admin, `order/${imagingOrder.uuid}?v=custom:(orderNumber,fulfillerStatus,fulfillerComment)`);
+    expect.soft((report.saved as any).fulfillerStatus).toBe('COMPLETED');
+    const after = await observations();
+    report.observations = { before: before.length, after };
+    expect.soft(after.filter((obs: any) => obs.order?.uuid === imagingOrder.uuid), 'one group for the report').toHaveLength(1);
+    expect.soft(before.every((obs: any) => after.some(({ uuid }: any) => uuid === obs.uuid)), 'the other observations stay').toBe(true);
+  });
+});
+
 test('the doctor reads the result', async ({ browser }) => {
   test.setTimeout(400_000);
   await asStaff(browser, 'medico', 'orders-result', async ({ page, report }) => {
     const { uuid: patient } = readPatients().orders;
-    const { oldOrder } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
+    const { imagingOrder, oldOrder } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
     await page.goto(`${spa}/patient/${patient}/chart/Orders`);
     const row = page.getByRole('row').filter({ hasText: oldOrder.orderNumber });
     await row.waitFor({ timeout: 90_000 });
@@ -332,6 +416,16 @@ test('the doctor reads the result', async ({ browser }) => {
     await page.waitForTimeout(4000);
     report.expanded = clean(await page.locator('main').first().innerText()).slice(0, 2500);
     await shot(page, 'orders-result', true);
+    await row.getByRole('button').first().click();
+
+    const imagingRow = page.getByRole('row').filter({ hasText: imagingOrder.orderNumber });
+    report.imagingRow = clean(await imagingRow.innerText());
+    expect.soft(report.imagingRow).toMatch(/Completad/);
+    await imagingRow.getByRole('button').first().click();
+    await page.getByText('Fractura de platillo tibial externo').first().waitFor();
+    report.imagingReport = clean(await page.locator('main').first().innerText()).slice(0, 2500);
+    expect.soft(report.imagingReport, 'the findings too').toContain('Trazo de fractura');
+    await checkLayout(page, 'orders-imaging-report');
   });
 });
 

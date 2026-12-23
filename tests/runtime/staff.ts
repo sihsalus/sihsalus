@@ -126,6 +126,10 @@ export function staffSuite(name: string, output: string) {
       if (proposed[profile]) {
         // A grant that is only proposed for the content package. It lives in this disposable database.
         const privileges = await readAll(api, 'privilege');
+        // An app may also propose the privilege itself.
+        for (const privilege of proposed[profile].filter(name => name.startsWith('app:') && !privileges.has(name))) {
+          privileges.set(privilege, (await json(api, 'privilege', { name: privilege, description: 'Synthetic runtime check of a proposed privilege' })).uuid);
+        }
         expect(proposed[profile].filter(privilege => !privileges.has(privilege)), `privileges of ${profile}`).toEqual([]);
         uuids.push((await json(api, 'role', {
           name: `Propuesta ${profile}`,
