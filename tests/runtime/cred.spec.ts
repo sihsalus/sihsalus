@@ -191,6 +191,81 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
   await open('vaccine', /Vacunación/, /Registrar inmunizaciones|Actualizar/);
 });
 
+// Plausible values for a healthy six-month-old; text fields get a synthetic note.
+const numbers: Array<[RegExp, string]> = [
+  [/meses/i, '6'], [/d[ií]as/i, '183'], [/semanas/i, '0'], [/hemoglobina/i, '11.5'], [/altitud/i, '120'],
+  [/sobres/i, '30'], [/peso/i, '7.4'], [/talla|longitud/i, '66'], [/cef[aá]lico/i, '42.3'], [/temperatura/i, '36.8'],
+  [/respiratoria/i, '40'], [/dosis/i, '100000'],
+];
+
+// Fills every empty visible control of the open form, as a user would, and records what it did.
+async function fillForm(page: Page) {
+  const done: string[] = [];
+  const label = (control: ReturnType<Page['locator']>) => control.evaluate(node => {
+    const input = node as HTMLInputElement;
+    const text = input.labels?.[0]?.textContent || document.getElementById(input.getAttribute('aria-labelledby')?.split(' ')[0] ?? '')?.textContent;
+    return (text || input.closest('.cds--form-item, .cds--list-box__wrapper')?.textContent || input.id).trim().slice(0, 120);
+  });
+  const step = async (control: ReturnType<Page['locator']>, action: (name: string) => Promise<string | undefined>) => {
+    const name = await label(control).catch(() => '?');
+    try {
+      const value = await action(name);
+      if (value) done.push(`${name}: ${value}`);
+    } catch (error) {
+      done.push(`${name}: NO SE PUDO ${String(error).slice(0, 160)}`);
+      await page.keyboard.press('Escape');
+    }
+  };
+  const form = page.locator('form').filter({ has: page.locator('.cds--accordion, [class*=section]') }).last();
+  // Choices first: they can reveal further fields.
+  for (const control of await form.locator('button[role=combobox]:visible, .cds--dropdown button:visible').all()) {
+    await step(control, async () => {
+      if (!/elija|seleccione|choose/i.test(await control.innerText())) return undefined;
+      await control.click({ timeout: 5000 });
+      const options = page.getByRole('option').filter({ visible: true });
+      const texts = (await options.allInnerTexts()).map(text => text.trim());
+      const choice = texts.findIndex(text => text && !/elija|seleccione|choose/i.test(text));
+      await options.nth(choice).click({ timeout: 5000 });
+      return texts[choice];
+    });
+  }
+  for (const control of await form.locator('input[role=combobox]:visible').all()) {
+    await step(control, async () => {
+      if (await control.inputValue()) return undefined;
+      await control.click({ timeout: 5000 });
+      await page.waitForTimeout(1500);
+      const option = page.getByRole('option').filter({ visible: true }).first();
+      const text = await option.innerText({ timeout: 5000 });
+      await option.click({ timeout: 5000 });
+      return text;
+    });
+  }
+  for (const group of await form.locator('fieldset:has(input[type=radio]):visible').all()) {
+    if (await group.locator('input[type=radio]:checked').count()) continue;
+    await step(group, async () => {
+      const option = group.locator('label.cds--radio-button__label').last();
+      await option.click({ timeout: 5000 });
+      return option.innerText();
+    });
+  }
+  for (const control of await form.locator('input[type=number]:visible').all()) {
+    await step(control, async name => {
+      if (await control.inputValue() || !(await control.isEditable())) return undefined;
+      const value = numbers.find(([pattern]) => pattern.test(name))?.[1] ?? '1';
+      await control.fill(value, { timeout: 5000 });
+      return value;
+    });
+  }
+  for (const control of await form.locator('textarea:visible, input[type=text]:not([role=combobox]):visible').all()) {
+    await step(control, async () => {
+      if (await control.inputValue() || !(await control.isEditable())) return undefined;
+      await control.fill('Prueba sintética', { timeout: 5000 });
+      return 'texto';
+    });
+  }
+  return done;
+}
+
 // Fills and saves as the given user, then confirms on the server and after reopening the chart.
 async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: string, problems: string[], prefix: string) {
   page.setDefaultTimeout(45_000);
@@ -312,6 +387,28 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
       form.labels = (await page.locator('form label, form legend').allInnerTexts()).map(text => text.trim()).filter(Boolean);
       form.notices = (await page.locator('.cds--inline-notification,.cds--toast-notification').allInnerTexts()).map(text => text.trim());
       form.save = await page.getByRole('button', { name: /^Guardar/ }).count();
+      form.filled = await fillForm(page);
+      await page.screenshot({ path: path.join(output, `control-form-${String(index + 1).padStart(2, '0')}-filled.png`) });
+      const saved = page.waitForResponse(
+        response => response.request().method() === 'POST' && /\/ws\/rest\/v1\/encounter(\/[\w-]+)?$/.test(new URL(response.url()).pathname),
+        { timeout: 30_000 },
+      ).catch(() => undefined);
+      await page.getByRole('button', { name: /^Guardar/ }).last().click();
+      await page.waitForTimeout(2500);
+      form.messages = (await page.locator('.cds--inline-notification,.cds--actionable-notification,.cds--toast-notification,.cds--form-requirement').allInnerTexts())
+        .map(text => text.trim()).filter(Boolean);
+      const response = await saved;
+      form.status = response?.status();
+      if (response?.ok()) {
+        const { uuid } = await response.json();
+        const encounter = await json(api, `encounter/${uuid}?v=custom:(uuid,form:(name),visit:(uuid),obs:(display,groupMembers:(display)))`);
+        form.stored = { form: encounter.form?.name, inVisit: Boolean(encounter.visit), obs: encounter.obs.map((obs: any) => obs.groupMembers?.length ? obs.groupMembers.map((member: any) => member.display) : obs.display).flat() };
+      } else if (response) {
+        form.error = (await response.text()).slice(0, 600);
+      }
+      // The list of the same control must stop saying "Nunca" for this form.
+      await startControl();
+      form.listed = (await page.getByRole('row').filter({ hasText: name }).first().innerText()).replace(/\s+/g, ' ');
     } catch (error) {
       form.failed = String(error).slice(0, 400);
     }
@@ -334,7 +431,7 @@ const profiles = [
 
 for (const profile of profiles) {
   test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
-    test.setTimeout(1_500_000);
+    test.setTimeout(2_700_000);
     const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
     const admin = context.request;
     for (const password of passwords) {
