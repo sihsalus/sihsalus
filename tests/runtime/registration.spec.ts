@@ -1,24 +1,13 @@
-import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+import {
+  clean, fixture, json, medicalRecordSource, medicalRecordType, messages, notifications, openAdminSession, rest, spa, staffSuite,
+  type Entry,
+} from './staff';
 
 // Registering patients the way staff do: Admission and Emergency, never as an administrator.
 // Every person is invented here and the environment is destroyed afterwards.
-const fixture = JSON.parse(fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'fixture.json'), 'utf8'));
-if (fixture.baseURL !== 'http://127.0.0.1' || fixture.mode !== 'local') {
-  throw new Error('The registration pass accepts only the isolated local loopback fixture');
-}
-const output = process.env.REGISTRATION_OUTPUT!;
-const statePath = path.join(process.env.SMOKE_STATE!, 'registration.json');
-const passwords = [process.env.SMOKE_REPLACEMENT_PASSWORD!, process.env.SMOKE_INITIAL_PASSWORD!];
-const rest = '/openmrs/ws/rest/v1';
-const spa = '/openmrs/spa';
-const viewports = {
-  desktop: { width: 1440, height: 900 },
-  tablet: { width: 820, height: 1180 },
-  phone: { width: 390, height: 844 },
-  narrow: { width: 320, height: 700 },
-};
+const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('registro', process.env.REGISTRATION_OUTPUT!);
 const attributes = {
   documentType: '6f5c0b8a-9e91-4d41-9a8c-8b0f3c2e7a11',
   documentNumber: 'c0d1a2b3-4e5f-4a6b-9c7d-8e9f0a1b2c3d',
@@ -27,132 +16,6 @@ const attributes = {
   communication: 'ee0fb3c8-0432-4035-97c1-e2315d347310',
   responsibleType: '0f2f2f40-c978-491f-8931-8febaafeec84',
 };
-const medicalRecordType = '05a29f94-c0ed-11e2-94be-8c13b969e334';
-
-interface State {
-  location: string;
-  users: Record<string, { username: string; password: string }>;
-}
-type Entry = Record<string, unknown>;
-
-async function json(api: APIRequestContext, url: string, data?: unknown) {
-  const response = data ? await api.post(`${rest}/${url}`, { data }) : await api.get(`${rest}/${url}`);
-  const body = await response.text();
-  expect(response.ok(), `${url.split('?')[0]} -> ${response.status()} ${body.slice(0, 600)}`).toBeTruthy();
-  return JSON.parse(body);
-}
-
-async function openAdminSession(api: APIRequestContext) {
-  for (const password of passwords) {
-    const basic = Buffer.from(`admin:${password}`).toString('base64');
-    const response = await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
-    if (response.ok() && (await response.json()).authenticated) return;
-  }
-  throw new Error('The synthetic administrator could not open a session');
-}
-
-const readState = (): State => JSON.parse(fs.readFileSync(statePath, 'utf8'));
-const save = (name: string, value: unknown) =>
-  fs.writeFileSync(path.join(output, `${name}.json`), JSON.stringify(value, null, 2));
-const clean = (text: string) => text.replace(/\s+/g, ' ').trim();
-
-/** Runs a flow as one profile and always leaves its evidence, whatever happens. */
-async function asStaff(
-  browser: Browser,
-  profile: string,
-  name: string,
-  flow: (session: { page: Page; admin: APIRequestContext; api: APIRequestContext; report: Entry }) => Promise<void>,
-) {
-  const state = readState();
-  const context = await browser.newContext({ baseURL: fixture.baseURL, viewport: viewports.desktop });
-  const adminContext = await browser.newContext({ baseURL: fixture.baseURL });
-  await openAdminSession(adminContext.request);
-  const { username, password } = state.users[profile];
-  const basic = Buffer.from(`${username}:${password}`).toString('base64');
-  const session = await context.request.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
-  expect((await session.json()).authenticated, `${profile} must be able to open a session`).toBeTruthy();
-  await json(context.request, 'session', { sessionLocation: state.location, locale: 'es' });
-  const page = await context.newPage();
-  page.setDefaultTimeout(45_000);
-  const problems = new Set<string>();
-  page.on('pageerror', error => problems.add(error.message.slice(0, 300)));
-  page.on('response', async response => {
-    if (response.status() >= 400 && response.url().includes('/openmrs/')) {
-      const url = new URL(response.url());
-      const body = response.request().method() === 'POST' ? (await response.text().catch(() => '')).slice(0, 300) : '';
-      problems.add(`${response.request().method()} ${response.status()} ${url.pathname} ${body}`.trim());
-    }
-  });
-  const report: Entry = {};
-  try {
-    await flow({ page, admin: adminContext.request, api: context.request, report });
-  } catch (error) {
-    report.failed = String(error).slice(0, 900);
-    report.messagesWhenFailed = await messages(page).catch(() => []);
-    await shot(page, `${name}-failed`, true).catch(() => undefined);
-    throw error;
-  } finally {
-    report.problems = [...problems];
-    save(name, report);
-    await context.close();
-    await adminContext.close();
-  }
-}
-
-const shot = (page: Page, name: string, fullPage = false) =>
-  page.screenshot({ path: path.join(output, `${name}.png`), fullPage });
-const notifications = '.cds--inline-notification, .cds--toast-notification, .cds--actionable-notification';
-const messages = async (page: Page) =>
-  (await page.locator(notifications).filter({ visible: true }).allInnerTexts()).map(clean).filter(Boolean);
-
-/** Nothing may leave the screen at any width, every control needs a name and nothing may be cut. */
-async function checkLayout(page: Page, name: string, rootSelector = 'main') {
-  const layout: Entry[] = [];
-  for (const [device, viewport] of Object.entries(viewports)) {
-    await page.setViewportSize(viewport);
-    await page.waitForTimeout(900);
-    const entry = await page.evaluate(selector => {
-      const isInsideScroller = (element: Element) => {
-        for (let node = element.parentElement; node; node = node.parentElement) {
-          if (['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(node).overflowX)) return true;
-        }
-        return false;
-      };
-      const visible = (element: Element) => (element as HTMLElement).checkVisibility({ visibilityProperty: true });
-      const root = document.querySelector(selector) ?? document.body;
-      const nameOf = (node: Element) => {
-        const field = node as HTMLInputElement;
-        return (field.innerText?.trim() || node.getAttribute('aria-label') || node.getAttribute('aria-labelledby') ||
-          node.getAttribute('title') || [...(field.labels ?? [])].map(label => label.innerText.trim()).join(' '));
-      };
-      const controls = [...root.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')]
-        .filter(node => visible(node) && !node.closest('[aria-hidden=true]'));
-      return {
-        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        outside: [...root.querySelectorAll('*')]
-          .filter(node => visible(node) && node.getBoundingClientRect().right > innerWidth + 1 && !isInsideScroller(node))
-          .map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 40)}`).slice(0, 10),
-        unnamed: controls.filter(node => !nameOf(node)).map(node => `${node.tagName} ${node.id} ${node.className}`).slice(0, 10),
-        smallTargets: controls
-          .map(node => ({ box: (node.closest('label') ?? node).getBoundingClientRect(), text: nameOf(node) }))
-          .filter(({ box }) => box.width > 1 && (box.width < 24 || box.height < 24))
-          .map(({ box, text }) => `${text} ${Math.round(box.width)}x${Math.round(box.height)}`).slice(0, 10),
-        cutText: [...root.querySelectorAll('h1, h2, h3, h4, label, legend, p, button, select, span')]
-          .filter(node => visible(node) && node.scrollWidth > node.clientWidth + 2 && node.clientWidth > 0 &&
-            getComputedStyle(node).overflowX !== 'visible' && !node.closest('.cds--visually-hidden'))
-          .map(node => `${node.tagName} ${node.textContent?.trim().slice(0, 60)}`).slice(0, 10),
-        height: document.documentElement.scrollHeight,
-      };
-    }, rootSelector);
-    layout.push({ device, ...entry });
-    await shot(page, `${name}-${device}`, true);
-    expect.soft(entry.overflow, `${name} ${device}: page overflow`).toBeLessThanOrEqual(1);
-    expect.soft(entry.outside, `${name} ${device}: content outside the page`).toEqual([]);
-    expect.soft(entry.unnamed, `${name} ${device}: controls without a name`).toEqual([]);
-  }
-  await page.setViewportSize(viewports.desktop);
-  save(`layout-${name}`, layout);
-}
 
 // ---------- Admission form ----------
 const openRegistration = async (page: Page) => {
@@ -199,6 +62,10 @@ const chooseInsurance = async (page: Page) => {
   return options.map(clean).filter(Boolean);
 };
 
+/** Whoever answers for a child is stored twice: as the relative and as the companion of the visit. */
+const linksOf = (saved: { relationships: any[] }) =>
+  saved.relationships.map(item => item.relationshipType.displayAIsToB.toLocaleLowerCase('es')).sort();
+
 const responsibleField = (page: Page, field: string) => page.locator(`[id="relationships[0].newPerson.${field}"]`);
 const responsibleSearch = (page: Page) => page.locator('[id="relationships[0].relatedPersonUuid"]');
 const primaryResponsible = (page: Page) => page.locator('[id="relationships[0].isCompanion"]');
@@ -225,7 +92,7 @@ interface Responsible {
 
 async function typeResponsible(page: Page, { document, age, ...names }: Responsible) {
   const section = page.locator('#responsiblePerson');
-  await section.getByRole('tab', { name: 'Registrar nueva persona' }).click();
+  await section.getByRole('tab', { name: 'Nueva persona' }).click();
   if (document) await responsibleField(page, 'documentNumber').fill(document);
   if (document === '') await responsibleField(page, 'documentType').selectOption({ label: 'Sin documento' });
   for (const [field, value] of Object.entries(names)) await responsibleField(page, field).fill(value);
@@ -292,37 +159,14 @@ async function readPerson(admin: APIRequestContext, uuid: string) {
 
 test('prepare the staff', async ({ context }) => {
   test.setTimeout(300_000);
-  fs.mkdirSync(output, { recursive: true });
-  const api = context.request;
-  await openAdminSession(api);
-  const location = (await json(api, 'location?tag=Login%20Location&v=default')).results[0]?.uuid ??
-    (await json(api, 'location?v=default&limit=1')).results[0].uuid;
-  await json(api, 'session', { sessionLocation: location, locale: 'es' });
-
-  const roles = new Map<string, string>();
-  for (let start = 0; ; start += 50) {
-    const page = (await json(api, `role?v=custom:(uuid,name,display)&limit=50&startIndex=${start}`)).results;
-    page.forEach((item: any) => roles.set(item.name ?? item.display, item.uuid));
-    if (page.length < 50) break;
-  }
-  const profiles: Record<string, string[]> = {
+  await prepareStaff(context.request, {
     admision: ['SIHSALUS Login', 'Provider', 'Admision'],
     emergencia: ['SIHSALUS Login', 'Provider', 'Personal de Emergencia'],
     enfermera: ['SIHSALUS Login', 'Provider', 'Enfermera', 'Admision'],
-  };
-  const users: State['users'] = {};
-  for (const [profile, names] of Object.entries(profiles)) {
-    expect(names.filter(name => !roles.has(name)), `roles of ${profile}`).toEqual([]);
-    const username = `registro.${profile}`;
-    const password = `Sintetica-${Date.now()}aA1`;
-    const user = await json(api, 'user', {
-      username, password, person: { gender: 'F', names: [{ givenName: 'Registro', familyName: 'Perfil' }] },
-      roles: names.map(name => ({ uuid: roles.get(name) })),
-    });
-    await json(api, 'provider', { person: user.person.uuid, identifier: username });
-    users[profile] = { username, password };
-  }
-  fs.writeFileSync(statePath, JSON.stringify({ location, users } satisfies State));
+  }, {
+    // Without it the server refuses to generate the medical record number and nobody can be registered.
+    emergencia: ['Edit Patient Identifiers'],
+  });
 });
 
 test('the server refuses the attribute types that content removed', async ({ context }) => {
@@ -332,7 +176,7 @@ test('the server refuses the attribute types that content removed', async ({ con
   const removed = ['8b56eac7-5c76-4b9c-8c6f-1deab8d3fc47', '4697d0e6-5b24-416b-aee6-708cd9a3a1db', '70ce4571-2e2e-44da-a39f-9dae2a658606', 'a180fa5f-c44e-4490-a981-d7196b70c6ac'];
   for (const uuid of removed) {
     const type = await api.get(`${rest}/personattributetype/${uuid}`);
-    const { identifier } = await json(api, 'idgen/identifiersource/8549f706-7e85-4c1d-9424-217d50a2988b/identifier', {});
+    const { identifier } = await json(api, `idgen/identifiersource/${medicalRecordSource}/identifier`, {});
     const response = await api.post(`${rest}/patient`, {
       data: {
         identifiers: [{ identifier, identifierType: medicalRecordType, location: readState().location, preferred: true }],
@@ -386,7 +230,7 @@ test('admission registers an adult with DNI and goes on with the patient', async
     expect.soft(number, 'the message shows the medical record number').not.toBe('');
     expect.soft(report.landing).toBe(`${spa}/search?query=${number}`);
     expect.soft((report.messagesAfterSaving as string[]).join(' ')).not.toMatch(/restringido/i);
-    const banner = page.locator('[role=banner]').filter({ hasText: number });
+    const banner = page.locator('[role=banner]').filter({ hasText: /Alonso/ });
     await banner.waitFor();
     report.nextSteps = (await banner.getByRole('button').allInnerTexts()).map(clean).filter(Boolean);
     const saved = await readPatient(admin, '45678912');
@@ -473,7 +317,7 @@ test('admission registers a child with the mother', async ({ browser }) => {
     expect.soft((report.withoutResponsible as any).focused.id, 'the focus goes to what is missing').toMatch(/^relationships\[0\]/);
     await shot(page, 'admission-child-without-responsible', true);
     report.relationshipOptions = await chooseRelationship(page, ['Madre']);
-    await page.locator('#responsiblePerson').getByRole('tab', { name: 'Registrar nueva persona' }).click();
+    await page.locator('#responsiblePerson').getByRole('tab', { name: 'Nueva persona' }).click();
     await registerButton(page).click();
     await page.waitForTimeout(1500);
     report.withoutHerData = { messages: await responsibleMessages(page), focused: await focused(page) };
@@ -533,7 +377,8 @@ test('admission registers a newborn with her adolescent mother', async ({ browse
     const number = await submit(page, 'admission-newborn', report);
     const saved = await readPatient(admin, number);
     report.saved = saved;
-    expect.soft(saved.relationships).toHaveLength(1);
+    expect.soft(linksOf(saved)).toEqual(['acompañante', 'madre']);
+    expect.soft(new Set(saved.relationships.map((item: any) => item.personA.uuid)).size, 'one person').toBe(1);
     report.mother = await readPerson(admin, saved.relationships[0]?.personA.uuid);
     expect.soft((report.mother as any).document).toBe('61234567');
     expect.soft((report.mother as any).age).toBe(15);
@@ -575,7 +420,7 @@ test('admission finds a mother who is already registered', async ({ browser }) =
     const number = await submit(page, 'admission-known-mother', report);
     const saved = await readPatient(admin, number);
     report.saved = saved;
-    expect.soft(saved.relationships.map((item: any) => item.personA.uuid)).toEqual([before[0].uuid]);
+    expect.soft([...new Set(saved.relationships.map((item: any) => item.personA.uuid))]).toEqual([before[0].uuid]);
     expect.soft(await mothers(), 'she is not created again').toHaveLength(1);
   });
 });
@@ -602,7 +447,7 @@ test('admission registers a patient brought by the police', async ({ browser }) 
     const saved = await readPatient(admin, number);
     report.saved = saved;
     expect.soft(saved.relationships).toEqual([]);
-    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/pendiente/i);
+    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/no identificado/i);
     expect.soft(saved.attribute(attributes.responsibleType), 'who brought the patient').toMatch(/polic/i);
   });
 });
@@ -632,7 +477,7 @@ test('admission registers a patient nobody can identify', async ({ browser }) =>
     const saved = await readPatient(admin, number);
     report.saved = saved;
     expect.soft(saved.patient.identifiers).toHaveLength(1);
-    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/pendiente/i);
+    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/no identificado/i);
     expect.soft(JSON.stringify(saved.patient.person.names)).not.toContain('Escrito');
   });
 });
@@ -640,20 +485,36 @@ test('admission registers a patient nobody can identify', async ({ browser }) =>
 test('leaving the form asks first only when something was typed', async ({ browser }) => {
   test.setTimeout(300_000);
   await asStaff(browser, 'admision', 'admission-cancel', async ({ page, report }) => {
-    await page.goto(`${spa}/home`);
-    await page.waitForTimeout(4000);
-    await openRegistration(page);
-    await page.getByRole('button', { name: 'Cancelar' }).first().click();
-    await page.waitForTimeout(4000);
-    report.untouched = { url: page.url().replace(fixture.baseURL, ''), text: clean(await page.locator('body').innerText()).slice(0, 200) };
-    await openRegistration(page);
+    const browserQuestions: string[] = [];
+    page.on('dialog', dialog => {
+      browserQuestions.push(dialog.type());
+      void dialog.dismiss();
+    });
+    // The form is opened from a link of the page, as staff do: leaving it is a step back inside the application.
+    const openFromHome = async () => {
+      await page.goto(`${spa}/home`);
+      await page.getByRole('link', { name: /^Registrar paciente/ }).first().click();
+      await page.locator('#givenName').waitFor({ timeout: 90_000 });
+      await page.locator('#insuranceType').waitFor();
+      await page.waitForTimeout(1500);
+    };
+    const question = page.getByRole('heading', { name: /desea descartar estos cambios/ });
+    await openFromHome();
+    await page.getByRole('button', { name: 'Cancelar', exact: true }).first().click();
+    await page.waitForURL(/\/home/);
+    report.untouched = page.url().replace(fixture.baseURL, '');
+    await openFromHome();
     await page.locator('#givenName').fill('Algo');
     await page.locator('#givenName').press('Tab');
-    await page.getByRole('button', { name: 'Cancelar' }).first().click();
-    await page.waitForTimeout(2500);
+    await page.getByRole('button', { name: 'Cancelar', exact: true }).first().click();
+    await question.waitFor();
     report.question = clean((await page.locator('.cds--modal-container').filter({ visible: true }).allInnerTexts()).join(' '));
-    await shot(page, 'admission-cancel-question');
-    expect.soft(report.question, 'typed data is not lost without asking').not.toBe('');
+    await checkLayout(page, 'admission-cancel-question', 'body');
+    await page.getByRole('button', { name: 'Descartar', exact: true }).filter({ visible: true }).click();
+    await page.waitForURL(/\/home/);
+    report.discarded = page.url().replace(fixture.baseURL, '');
+    report.browserQuestions = browserQuestions;
+    expect.soft(browserQuestions, 'only one question').toEqual([]);
   });
 });
 
@@ -737,7 +598,7 @@ test('emergency registers a patient nobody can identify with the mother', async 
     report.number = number;
     const saved = await readPatient(admin, number);
     report.saved = saved;
-    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/pendiente/i);
+    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/no identificado/i);
     expect.soft(saved.attribute(attributes.communication), 'communication').toMatch(/inconsciente/i);
     expect.soft(saved.attribute(attributes.responsibleType), 'type of responsible person').toMatch(/madre/i);
     expect.soft(saved.patient.identifiers).toHaveLength(1);
@@ -795,7 +656,7 @@ test('emergency finds a patient with the keyboard', async ({ browser }) => {
     expect.soft(reached, 'the result is reached with Tab').toBe(true);
     await shot(page, 'emergency-keyboard-focus');
     await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Cambiar' }).waitFor();
+    await page.getByRole('button', { name: 'Cambiar', exact: true }).first().waitFor();
     await checkLayout(page, 'emergency-selected', 'body');
   });
 });

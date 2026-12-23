@@ -171,8 +171,15 @@ fi
 if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
   STAGE=photos
   echo "Runtime smoke ($MODE): add photos and files in every place that accepts them"
+  photos_exit=0
   SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
-    timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1
+    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1 || photos_exit=$?
+  # The photos are quick, so this core also serves the other areas.
+  STAGE=services
+  echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
+    timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/services.log" 2>&1 || photos_exit=$?
+  (( photos_exit == 0 ))
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
   STAGE=registration

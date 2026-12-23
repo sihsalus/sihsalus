@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { inspectLayout } from './staff';
+
 // First CRED pass over a disposable fresh installation: one synthetic child,
 // every CRED dashboard, screenshots and findings. No clinical data is involved.
 const fixture = JSON.parse(fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'fixture.json'), 'utf8'));
@@ -139,6 +141,7 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
 });
 
 test('CRED forms open for the enrolled child', async ({ page, context }) => {
+  test.skip(process.env.SMOKE_TOUR === 'true', 'the tour only needs the synthetic child');
   test.setTimeout(600_000);
   const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
   const api = context.request;
@@ -329,7 +332,8 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
   await save('vaccine', async entry => {
     await page.goto(chart);
     await page.getByRole('tab', { name: /Vacunación/ }).click({ timeout: 60_000 });
-    await page.getByRole('button', { name: /Registrar inmunizaciones/ }).click();
+    // The empty state names the action; once there are doses the card only says "Agregar".
+    await page.getByRole('tabpanel').getByRole('button', { name: /^Registrar inmunizaciones|^Agregar$/ }).first().click();
     await page.locator('#immunization').getByRole('combobox').click();
     entry.vaccines = await page.getByRole('option').allInnerTexts();
     await page.getByRole('option', { name: /pentavalente/i }).first().click();
@@ -448,6 +452,8 @@ async function captureLayout(page: Page, patientUuid: string, prefix: string) {
           rows: [...(panel?.querySelectorAll('dl > div') ?? [])]
             .map(row => [...row.children].map(cell => (cell as HTMLElement).innerText.replace(/\s+/g, ' ').trim()).join(' | ')),
           unnamedButtons: [...(panel?.querySelectorAll('button') ?? [])]
+            // Carbon keeps a hidden dismiss button in each tab. Nobody can reach it.
+            .filter(button => !button.closest('[aria-hidden="true"]'))
             .filter(button => !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby'))).length,
         };
       });
@@ -485,6 +491,7 @@ const profiles = [
 
 for (const profile of profiles) {
   test(`CRED as ${profile.name}`, async ({ browser, context, baseURL }) => {
+    test.skip(process.env.SMOKE_TOUR === 'true', 'the tour only needs the synthetic child');
     test.setTimeout(2_700_000);
     const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
     const admin = context.request;
@@ -589,7 +596,7 @@ for (const profile of profiles) {
 // Every other module and every patient dashboard: render, screenshot, and record what looks wrong.
 test('System tour', async ({ page, context }) => {
   test.skip(process.env.SMOKE_TOUR !== 'true', 'only when the whole system has to be reviewed');
-  test.setTimeout(1_800_000);
+  test.setTimeout(4_500_000);
   const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
   const api = context.request;
   for (const password of passwords) {
@@ -611,7 +618,7 @@ test('System tour', async ({ page, context }) => {
   });
   const report: Array<Record<string, unknown>> = [];
   const visit = async (route: string, name: string) => {
-    for (const [device, size] of Object.entries(viewports)) {
+    for (const [device, size] of Object.entries({ ...viewports, ...smallViewports })) {
       problems.length = 0;
       const entry: Record<string, unknown> = { name, device };
       report.push(entry);
@@ -621,7 +628,7 @@ test('System tour', async ({ page, context }) => {
         await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
         await page.waitForTimeout(2500);
         entry.url = new URL(page.url()).pathname.replace(patientUuid, ':patient');
-        entry.horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        entry.layout = await inspectLayout(page, 'body');
         entry.text = (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 2500);
         await page.screenshot({ path: path.join(folder, `${name}-${device}.png`), fullPage: true });
       } catch (error) {
@@ -637,6 +644,7 @@ test('System tour', async ({ page, context }) => {
     'cohort-builder', 'cost-structure', 'dispensing', 'emergency', 'forms', 'form-builder', 'fua-request', 'indicators',
     'home/interconsultas', 'home/laboratory', 'odontologia', 'offline-tools', 'vaccine-scheduling-builder', 'patient-registration',
     'search', 'recent-patients', 'referrals', 'reports', 'staff-scheduling', 'stock-management', 'system-administration',
+    'dyaku-patients', 'ocl',
   ]) await visit(route, route.replaceAll('/', '-'));
   await page.setViewportSize(viewports.desktop);
   await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/Patient%20Summary`);
