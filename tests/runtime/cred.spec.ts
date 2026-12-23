@@ -77,6 +77,8 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
     location,
   });
 
+  fs.writeFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), patient.uuid);
+
   const findings: Array<Record<string, unknown>> = [];
   let current: Record<string, unknown> & { errors: string[]; requests: string[] };
   page.on('pageerror', error => current?.errors.push(error.message.slice(0, 300)));
@@ -135,4 +137,54 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
       fs.writeFileSync(path.join(output, 'findings.json'), JSON.stringify(findings, null, 2));
     }
   }
+});
+
+test('CRED forms open for the enrolled child', async ({ page, context }) => {
+  test.setTimeout(600_000);
+  const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
+  const api = context.request;
+  for (const password of passwords) {
+    const basic = Buffer.from(`admin:${password}`).toString('base64');
+    const response = await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
+    if (response.ok() && (await response.json()).authenticated) break;
+  }
+  const location = (await json(api, 'location?tag=Login%20Location&v=default')).results[0]?.uuid ??
+    (await json(api, 'location?v=default&limit=1')).results[0].uuid;
+  await json(api, 'session', { sessionLocation: location, locale: 'es' });
+  const visitTypes = (await json(api, 'visittype?v=default')).results;
+  await json(api, 'visit', { patient: patientUuid, visitType: visitTypes[0].uuid, location });
+
+  const report: Array<Record<string, unknown>> = [];
+  const problems: string[] = [];
+  page.on('pageerror', error => problems.push(error.message.slice(0, 300)));
+  page.on('response', response => {
+    if (response.status() >= 400 && response.url().includes('/openmrs/')) {
+      problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  await page.setViewportSize(viewports.desktop);
+  const open = async (name: string, tab: RegExp | null, action: RegExp) => {
+    problems.length = 0;
+    const entry: Record<string, unknown> = { name };
+    report.push(entry);
+    try {
+      await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/cred-dashboard`);
+      if (tab) await page.getByRole('tab', { name: tab }).click({ timeout: 60_000 });
+      await page.getByRole('button', { name: action }).or(page.getByRole('link', { name: action })).first().click({ timeout: 30_000 });
+      await page.waitForTimeout(8000);
+      entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(-40);
+      entry.labels = (await page.locator('label, legend').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(0, 80);
+    } catch (error) {
+      entry.failed = String(error).slice(0, 400);
+    }
+    entry.problems = [...new Set(problems)];
+    await page.screenshot({ path: path.join(output, `form-${name}.png`) });
+    fs.writeFileSync(path.join(output, 'forms.json'), JSON.stringify(report, null, 2));
+  };
+
+  await open('control-selector', null, /Abrir formularios del control/);
+  await open('birth', /Antecedentes y nacimiento/, /Registrar datos del nacimiento|Agregar|Añadir|Registrar/);
+  await open('nutrition', /Crecimiento y nutrición/, /Agregar|Añadir/);
+  await open('anemia', /Crecimiento y nutrición/, /Registrar datos de crecimiento|Registrar entregas/);
+  await open('vaccine', /Vacunación/, /Registrar inmunizaciones|Actualizar/);
 });
