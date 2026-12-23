@@ -21,6 +21,7 @@ const dashboards = [
   'child-nutrition-dashboard',
 ];
 const viewports = { desktop: { width: 1440, height: 900 }, tablet: { width: 820, height: 1180 } };
+const smallViewports = { phone: { width: 390, height: 844 }, narrow: { width: 320, height: 700 } };
 
 async function json(api: APIRequestContext, url: string, data?: unknown) {
   const response = data ? await api.post(`${rest}/${url}`, { data }) : await api.get(`${rest}/${url}`);
@@ -54,30 +55,28 @@ test('CRED dashboards render for a synthetic child', async ({ page, context }) =
   expect(location, 'a fresh installation must offer at least one location').toBeTruthy();
   await json(api, 'session', { sessionLocation: location, locale: 'es' });
 
-  const birthdate = new Date(Date.now() - 183 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-  const { identifier } = await json(api, 'idgen/identifiersource/8549f706-7e85-4c1d-9424-217d50a2988b/identifier', {});
-  const patient = await json(api, 'patient', {
-    identifiers: [{ identifier, identifierType: '05a29f94-c0ed-11e2-94be-8c13b969e334', location, preferred: true }],
-    person: {
-      gender: 'F',
-      birthdate,
-      names: [{ givenName: 'Sintetica', familyName: 'Prueba', preferred: true }],
-    },
-  });
-
   // Without the program most CRED panels only say that it is not active.
   const programs = (await json(api, 'program?v=custom:(uuid,name)')).results as Array<{ uuid: string; name: string }>;
   fs.writeFileSync(path.join(output, 'programs.json'), JSON.stringify(programs, null, 2));
   const program = programs.find(({ name }) => /niñ[oa] sano|cred/i.test(name));
   expect(program, 'the content package must define the CRED program').toBeTruthy();
-  await json(api, 'programenrollment', {
-    patient: patient.uuid,
-    program: program!.uuid,
-    dateEnrolled: birthdate,
-    location,
-  });
+  const createChild = async (givenName: string, ageInDays: number) => {
+    const birthdate = new Date(Date.now() - ageInDays * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const { identifier } = await json(api, 'idgen/identifiersource/8549f706-7e85-4c1d-9424-217d50a2988b/identifier', {});
+    const child = await json(api, 'patient', {
+      identifiers: [{ identifier, identifierType: '05a29f94-c0ed-11e2-94be-8c13b969e334', location, preferred: true }],
+      person: { gender: 'F', birthdate, names: [{ givenName, familyName: 'Prueba', preferred: true }] },
+    });
+    await json(api, 'programenrollment', { patient: child.uuid, program: program!.uuid, dateEnrolled: birthdate, location });
+    return child;
+  };
+  const patient = await createChild('Sintetica', 183);
+  // Ages whose development tests and controls differ from those of the main child.
+  const others = { newborn: await createChild('Neonata', 5), toddler: await createChild('Andante', 745) };
 
   fs.writeFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), patient.uuid);
+  fs.writeFileSync(path.join(process.env.SMOKE_STATE!, 'cred-others.json'),
+    JSON.stringify({ newborn: others.newborn.uuid, toddler: others.toddler.uuid }));
 
   const findings: Array<Record<string, unknown>> = [];
   let current: Record<string, unknown> & { errors: string[]; requests: string[] };
@@ -185,9 +184,10 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
   };
 
   await open('control-selector', null, /Abrir formularios del control/);
-  await open('birth', /Antecedentes y nacimiento/, /^(Agregar|Añadir|Editar|Registrar (?!paciente|signos).*)/);
-  await open('nutrition', /Crecimiento y nutrición/, /^(Agregar|Añadir)$/);
-  await open('anemia', /Crecimiento y nutrición/, /Registrar datos de crecimiento|Registrar entregas/);
+  await open('birth', /^Antecedentes/, /^(Agregar|Añadir|Editar|Registrar (?!paciente|signos).*)/);
+  await open('nutrition', /Crecimiento y nutrición/, /^Agregar: Estado nutricional$/);
+  await open('anemia', /Crecimiento y nutrición/, /^Agregar: Tamizaje de Anemia$/);
+  await open('development', /Desarrollo/, /^Registrar EDI$/);
   await open('vaccine', /Vacunación/, /Registrar inmunizaciones|Actualizar/);
 });
 
@@ -419,6 +419,60 @@ async function saveAndReopen(page: Page, api: APIRequestContext, patientUuid: st
   }
 }
 
+// Every CRED tab at each width: nothing may leave the page, and the keyboard focus must be visible.
+async function captureLayout(page: Page, patientUuid: string, prefix: string) {
+  const layout: Array<Record<string, unknown>> = [];
+  for (const [device, viewport] of Object.entries({ ...viewports, ...smallViewports })) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/cred-dashboard`);
+    const tabs = page.getByRole('tablist').first().getByRole('tab');
+    await tabs.first().waitFor({ timeout: 60_000 });
+    for (let index = 0; index < (await tabs.count()); index += 1) {
+      const name = (await tabs.nth(index).innerText()).trim();
+      await tabs.nth(index).click();
+      await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
+      await page.waitForTimeout(2000);
+      const entry = await page.evaluate(() => {
+        const clippedByScroller = (element: Element) => {
+          for (let node = element.parentElement; node; node = node.parentElement) {
+            if (['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(node).overflowX)) return true;
+          }
+          return false;
+        };
+        const panel = document.querySelector('[role=tabpanel]:not([hidden])');
+        return {
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          outside: [...(panel?.querySelectorAll('*') ?? [])]
+            .filter(node => node.getBoundingClientRect().right > innerWidth + 1 && !clippedByScroller(node))
+            .map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 40)}`).slice(0, 10),
+          rows: [...(panel?.querySelectorAll('dl > div') ?? [])]
+            .map(row => [...row.children].map(cell => (cell as HTMLElement).innerText.replace(/\s+/g, ' ').trim()).join(' | ')),
+          unnamedButtons: [...(panel?.querySelectorAll('button') ?? [])]
+            .filter(button => !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby'))).length,
+        };
+      });
+      layout.push({ device, tab: name, ...entry });
+      await page.screenshot({ path: path.join(output, `${prefix}-layout-${index}-${device}.png`), fullPage: true });
+      fs.writeFileSync(path.join(output, `${prefix}-layout.json`), JSON.stringify(layout, null, 2));
+      expect.soft(entry.overflow, `${prefix} ${device} ${name}: page overflow`).toBeLessThanOrEqual(1);
+      expect.soft(entry.outside, `${prefix} ${device} ${name}: content outside the page`).toEqual([]);
+      expect.soft(entry.unnamedButtons, `${prefix} ${device} ${name}: buttons without a name`).toBe(0);
+    }
+    await tabs.first().click();
+    await page.keyboard.press('ArrowRight');
+    const focus = await page.evaluate(() => {
+      const node = document.activeElement!;
+      const { outlineStyle, outlineWidth } = getComputedStyle(node);
+      return { role: node.getAttribute('role'), selected: node.getAttribute('aria-selected'), outlineStyle, outlineWidth };
+    });
+    layout.push({ device, focus });
+    expect.soft(focus, `${prefix} ${device}: visible keyboard focus on tabs`)
+      .toMatchObject({ role: 'tab', selected: 'true', outlineStyle: 'solid' });
+  }
+  fs.writeFileSync(path.join(output, `${prefix}-layout.json`), JSON.stringify(layout, null, 2));
+  await page.setViewportSize(viewports.desktop);
+}
+
 // An administrator bypasses every privilege, so these users show what staff see.
 const contract: string[] = JSON.parse(fs.readFileSync(new URL('./cred-profile.json', import.meta.url), 'utf8'));
 // Mirrors the grants proposed for the shared clinical role in sihsalus-content.
@@ -519,6 +573,11 @@ for (const profile of profiles) {
         }
       }
       await saveAndReopen(page, admin, patientUuid, problems, profile.name);
+      await captureLayout(page, patientUuid, profile.name);
+      if (profile.name === 'cred') {
+        const others = JSON.parse(fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-others.json'), 'utf8'));
+        for (const [age, uuid] of Object.entries<string>(others)) await captureLayout(page, uuid, age);
+      }
     } catch (error) {
       report.failed = String(error).slice(0, 600);
     }
@@ -529,6 +588,7 @@ for (const profile of profiles) {
 
 // Every other module and every patient dashboard: render, screenshot, and record what looks wrong.
 test('System tour', async ({ page, context }) => {
+  test.skip(process.env.SMOKE_TOUR !== 'true', 'only when the whole system has to be reviewed');
   test.setTimeout(1_800_000);
   const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
   const api = context.request;

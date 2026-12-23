@@ -15,6 +15,10 @@ on:
         description: Also open the CRED dashboards for a synthetic child
         type: boolean
         default: false
+      tour:
+        description: Also open every module and patient dashboard
+        type: boolean
+        default: false
       frontend_ref:
         description: Build this sihsalus-frontend branch instead of the pinned image (disposable run only)
         type: string
@@ -100,6 +104,7 @@ jobs:
       - name: Start actual core images and verify browser login
         env:
           SMOKE_CRED: ${{ inputs.cred || false }}
+          SMOKE_TOUR: ${{ inputs.tour || false }}
           AUTHENTICATION_MODE: ${{ matrix.authentication }}
           BACKEND_DIGEST: ${{ needs.images.outputs.backend_digest }}
         run: |
