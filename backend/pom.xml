@@ -34,7 +34,7 @@
     <appointments.version>2.2.0</appointments.version>
     <teleconsultation.version>2.0.0</teleconsultation.version>
     <cohort.version>3.7.3</cohort.version>
-    <authentication.version>2.5.0</authentication.version>
+    <authentication.version>2.6.0</authentication.version>
     <oauth2login.version>1.5.1-sihsalus.1</oauth2login.version>
     <reporting.version>2.2.0</reporting.version>
     <reportingrest.version>2.1.0</reportingrest.version>
@@ -56,7 +56,7 @@
     <imaging.version>1.2.9</imaging.version>
     <sihsalusnotifications.version>1.2.0</sihsalusnotifications.version>
     <!-- Content Packages -->
-    <sihsalus-content.version>1.25.43</sihsalus-content.version>
+    <sihsalus-content.version>1.25.44</sihsalus-content.version>
   </properties>
 
   <dependencies>

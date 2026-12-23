@@ -25,10 +25,20 @@ belongs to the [frontend build](../frontend/README.md). Runtime setup, including
 OCL token reconciliation, is described below; password
 policy is documented in the [forced-password-change contract](../docs/operations/forced-password-change.md).
 
-## Content 1.25.43
+## Content 1.25.44
 
-The distribution consumes published `sihsalus-content` 1.25.43, including
-[verified OCL exports and birth-height decimals (#278)](https://github.com/sihsalus/sihsalus-content/pull/278)
+The distribution consumes published `sihsalus-content` 1.25.44. It adds
+[temperature, pulse, respiratory rate and blood pressure ranges of NTS 238 for children (#284)](https://github.com/sihsalus/sihsalus-content/pull/284),
+[CRED access for `SIHSALUS Consulta Externa` and `Enfermera` (#283)](https://github.com/sihsalus/sihsalus-content/pull/283)
+with [the reads that the CRED page needs (#286)](https://github.com/sihsalus/sihsalus-content/pull/286),
+[the referral roles (#287)](https://github.com/sihsalus/sihsalus-content/pull/287)
+and [role lists that open without typing (#290)](https://github.com/sihsalus/sihsalus-content/pull/290).
+Users with those two roles gain CRED access when Initializer completes;
+`SIHSALUS Referencias` is not assigned to any account. Absolute limits of the
+vital signs do not change. After adoption, verify with a synthetic child that
+36.8 °C reads as normal, and that a CRED control saves and reopens.
+
+It keeps what 1.25.43 introduced: [verified OCL exports and birth-height decimals (#278)](https://github.com/sihsalus/sihsalus-content/pull/278)
 and [native social-history and nursing form corrections (#280)](https://github.com/sihsalus/sihsalus-content/pull/280).
 Birth height accepts decimals in the canonical catalog while retaining its
 clinical UUID, Numeric datatype and cm unit. The package also preserves the
@@ -57,7 +67,7 @@ save/reload of 30.1 cm, nursing/breastfeeding creation and historical editing,
 text preservation at the boundary, and Social History attribution and reload.
 Preserve concept and form identities, OCL ordering and historical checksums.
 The content publisher's native installation and upgrade evidence is recorded in
-[the 1.25.43 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/42738685259).
+[the 1.25.44 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/51302474740).
 That evidence does not replace acceptance on the installed backend and frontend.
 
 A backend image rollback does not undo metadata already persisted by Initializer.
@@ -226,6 +236,13 @@ must be checked. Reporting REST 2.0.0 is an intentional downgrade from
 `POST reportingrest/runReport/...` endpoints and keeps the queued report APIs;
 external clients of `runReport` remain to be checked. Do not delete
 module-version records or migration history to force the downgrade.
+
+### Official releases, 2026-12-22
+
+[Authentication 2.6.0](https://github.com/openmrs/openmrs-module-authentication/releases/tag/2.6.0)
+records the session location on each tracked user login (AUT-38). Verify local
+sign-in, required password change, Keycloak sign-in, location change, and
+session termination on the candidate image.
 
 ### Official releases, 2026-11-20
 
