@@ -227,6 +227,13 @@ must be checked. Reporting REST 2.0.0 is an intentional downgrade from
 external clients of `runReport` remain to be checked. Do not delete
 module-version records or migration history to force the downgrade.
 
+### Official releases, 2026-12-22
+
+[Authentication 2.6.0](https://github.com/openmrs/openmrs-module-authentication/releases/tag/2.6.0)
+records the session location on each tracked user login (AUT-38). Verify local
+sign-in, required password change, Keycloak sign-in, location change, and
+session termination on the candidate image.
+
 ### Official releases, 2026-11-20
 
 [Authentication 2.5.0](https://github.com/openmrs/openmrs-module-authentication/releases/tag/2.5.0)
