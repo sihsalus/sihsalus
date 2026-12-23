@@ -447,8 +447,23 @@ async function captureLayout(page: Page, patientUuid: string, prefix: string) {
             .map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 40)}`).slice(0, 10),
           rows: [...(panel?.querySelectorAll('dl > div') ?? [])]
             .map(row => [...row.children].map(cell => (cell as HTMLElement).innerText.replace(/\s+/g, ' ').trim()).join(' | ')),
+          // Carbon adds a hidden dismiss button to every tab; it is not exposed to anyone.
           unnamedButtons: [...(panel?.querySelectorAll('button') ?? [])]
-            .filter(button => !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby'))).length,
+            .filter(button => !button.closest('[aria-hidden=true]')
+              && !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby'))).length,
+          cutText: [...(panel?.querySelectorAll('*') ?? [])].filter(node => {
+            if (![...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim())) return false;
+            if (node.closest('[aria-hidden=true], .cds--visually-hidden, svg')) return false;
+            if (['hidden', 'clip'].includes(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1) return true;
+            for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+              const { overflowX } = getComputedStyle(parent);
+              if (['auto', 'scroll'].includes(overflowX)) return false;
+              if (['hidden', 'clip'].includes(overflowX)) {
+                return node.getBoundingClientRect().right > parent.getBoundingClientRect().right + 1;
+              }
+            }
+            return false;
+          }).map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 60)}`).slice(0, 10),
         };
       });
       layout.push({ device, tab: name, ...entry });
@@ -457,6 +472,7 @@ async function captureLayout(page: Page, patientUuid: string, prefix: string) {
       expect.soft(entry.overflow, `${prefix} ${device} ${name}: page overflow`).toBeLessThanOrEqual(1);
       expect.soft(entry.outside, `${prefix} ${device} ${name}: content outside the page`).toEqual([]);
       expect.soft(entry.unnamedButtons, `${prefix} ${device} ${name}: buttons without a name`).toBe(0);
+      expect.soft(entry.cutText, `${prefix} ${device} ${name}: text cut by its container`).toEqual([]);
     }
     await tabs.first().click();
     await page.keyboard.press('ArrowRight');
