@@ -174,4 +174,19 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
   SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
     timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1
 fi
+if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
+  STAGE=registration
+  echo "Runtime smoke ($MODE): register patients as Admission and Emergency"
+  registration_exit=0
+  SMOKE_STATE="$STATE" SMOKE_SPEC=registration.spec.ts REGISTRATION_OUTPUT="$EVIDENCE/registration" \
+    timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/registration.log" 2>&1 || registration_exit=$?
+  # The address module only adds its pages when OpenMRS starts on a database that already exists.
+  echo "Runtime smoke ($MODE): read the list of places again after a restart"
+  "${COMPOSE[@]}" restart backend >"$STATE/restart.log" 2>&1
+  sleep 30
+  timeout 1500s bash -c 'until [[ "$(curl --silent --max-time 10 --output /dev/null --write-out "%{http_code}" http://127.0.0.1/ready)" == 200 ]]; do sleep 10; done'
+  SMOKE_STATE="$STATE" SMOKE_SPEC=registration.spec.ts REGISTRATION_OUTPUT="$EVIDENCE/registration" REGISTRATION_PASS=after-restart \
+    timeout --kill-after=10s 600s npm --prefix tests/runtime test -- --grep @address >"$STATE/registration-restart.log" 2>&1 || registration_exit=$?
+  (( registration_exit == 0 ))
+fi
 STAGE=complete

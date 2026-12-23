@@ -110,7 +110,8 @@ async function checkLayout(page: Page, name: string, layout: Entry[]) {
           .filter(node => visible(node) && node.getBoundingClientRect().right > innerWidth + 1 && !isInsideScroller(node))
           .map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 40)}`).slice(0, 10),
         unnamedButtons: [...root.querySelectorAll('button')]
-          .filter(button => visible(button) && !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby')))
+          // Carbon keeps a hidden dismiss button beside each tab.
+          .filter(button => visible(button) && !button.closest('[aria-hidden=true]') && !(button.innerText.trim() || button.getAttribute('aria-label') || button.getAttribute('aria-labelledby')))
           .map(button => button.className).slice(0, 10),
         smallTargets: [...root.querySelectorAll('button, a[href], input:not([type=hidden])')]
           .filter(visible)
