@@ -166,6 +166,6 @@ if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
   STAGE=cred
   echo "Runtime smoke ($MODE): open the CRED dashboards for a synthetic child"
   SMOKE_STATE="$STATE" SMOKE_SPEC=cred.spec.ts CRED_OUTPUT="$EVIDENCE/cred" \
-    timeout --kill-after=10s 1800s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
+    timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
 fi
 STAGE=complete

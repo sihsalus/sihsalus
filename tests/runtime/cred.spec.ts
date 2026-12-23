@@ -389,3 +389,64 @@ for (const profile of profiles) {
     await own.close();
   });
 }
+
+// Every other module and every patient dashboard: render, screenshot, and record what looks wrong.
+test('System tour', async ({ page, context }) => {
+  test.setTimeout(1_800_000);
+  const patientUuid = fs.readFileSync(path.join(process.env.SMOKE_STATE!, 'cred-patient'), 'utf8');
+  const api = context.request;
+  for (const password of passwords) {
+    const basic = Buffer.from(`admin:${password}`).toString('base64');
+    const response = await api.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
+    if (response.ok() && (await response.json()).authenticated) break;
+  }
+  const location = (await json(api, 'location?tag=Login%20Location&v=default')).results[0]?.uuid ??
+    (await json(api, 'location?v=default&limit=1')).results[0].uuid;
+  await json(api, 'session', { sessionLocation: location, locale: 'es' });
+  const folder = path.join(output, 'tour');
+  fs.mkdirSync(folder, { recursive: true });
+  const problems: string[] = [];
+  page.on('pageerror', error => problems.push(error.message.slice(0, 300)));
+  page.on('response', response => {
+    if (response.status() >= 400 && response.url().includes('/openmrs/')) {
+      problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
+    }
+  });
+  const report: Array<Record<string, unknown>> = [];
+  const visit = async (route: string, name: string) => {
+    for (const [device, size] of Object.entries(viewports)) {
+      problems.length = 0;
+      const entry: Record<string, unknown> = { name, device };
+      report.push(entry);
+      try {
+        await page.setViewportSize(size);
+        await page.goto(`/openmrs/spa/${route}`);
+        await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => undefined);
+        await page.waitForTimeout(2500);
+        entry.url = new URL(page.url()).pathname.replace(patientUuid, ':patient');
+        entry.horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        entry.text = (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 2500);
+        await page.screenshot({ path: path.join(folder, `${name}-${device}.png`), fullPage: true });
+      } catch (error) {
+        entry.failed = String(error).slice(0, 300);
+      }
+      entry.problems = [...new Set(problems)];
+      fs.writeFileSync(path.join(output, 'tour.json'), JSON.stringify(report, null, 2));
+    }
+  };
+  for (const route of [
+    'home', 'home/appointments', 'home/service-queues', 'home/patient-lists', 'home/billing', 'home/care-logbook',
+    'home/case-monitoring', 'home/tamizajes', 'home/ward', 'admission', 'bed-management', 'billable-services', 'blood-bank',
+    'cohort-builder', 'cost-structure', 'dispensing', 'emergency', 'forms', 'form-builder', 'fua-request', 'indicators',
+    'interconsultas', 'laboratory', 'odontologia', 'offline-tools', 'vaccine-scheduling-builder', 'patient-registration',
+    'search', 'recent-patients', 'referrals', 'reports', 'staff-scheduling', 'stock-management', 'system-administration',
+  ]) await visit(route, route.replaceAll('/', '-'));
+  await page.setViewportSize(viewports.desktop);
+  await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/Patient%20Summary`);
+  await page.waitForTimeout(8000);
+  const dashboardsFound = await page.locator(`a[href*="${patientUuid}/chart/"]`).evaluateAll(links =>
+    [...new Set(links.map(link => decodeURIComponent((link as HTMLAnchorElement).pathname.split('/chart/')[1] ?? '')))].filter(Boolean));
+  for (const dashboard of dashboardsFound) {
+    await visit(`patient/${patientUuid}/chart/${encodeURI(dashboard)}`, `chart-${dashboard.replace(/[^\w-]+/g, '-')}`);
+  }
+});
