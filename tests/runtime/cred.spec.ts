@@ -152,7 +152,9 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     (await json(api, 'location?v=default&limit=1')).results[0].uuid;
   await json(api, 'session', { sessionLocation: location, locale: 'es' });
   const visitTypes = (await json(api, 'visittype?v=default')).results;
-  await json(api, 'visit', { patient: patientUuid, visitType: visitTypes[0].uuid, location });
+  // An earlier start leaves room for the control time, which only has minutes.
+  const startDatetime = new Date(Date.now() - 2 * 3600 * 1000).toISOString().replace('Z', '+0000');
+  await json(api, 'visit', { patient: patientUuid, visitType: visitTypes[0].uuid, location, startDatetime });
 
   const report: Array<Record<string, unknown>> = [];
   const problems: string[] = [];
@@ -170,7 +172,7 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
     try {
       await page.goto(`/openmrs/spa/patient/${patientUuid}/chart/cred-dashboard`);
       if (tab) await page.getByRole('tab', { name: tab }).click({ timeout: 60_000 });
-      await page.getByRole('button', { name: action }).or(page.getByRole('link', { name: action })).first().click({ timeout: 30_000 });
+      await page.getByRole('tabpanel').or(page.locator('main')).getByRole('button', { name: action }).first().click({ timeout: 30_000 });
       await page.waitForTimeout(8000);
       entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(-40);
       entry.labels = (await page.locator('label, legend').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(0, 80);
@@ -183,8 +185,82 @@ test('CRED forms open for the enrolled child', async ({ page, context }) => {
   };
 
   await open('control-selector', null, /Abrir formularios del control/);
-  await open('birth', /Antecedentes y nacimiento/, /Registrar datos del nacimiento|Agregar|Añadir|Registrar/);
-  await open('nutrition', /Crecimiento y nutrición/, /Agregar|Añadir/);
+  await open('birth', /Antecedentes y nacimiento/, /^(Agregar|Añadir|Editar|Registrar (?!paciente|signos).*)/);
+  await open('nutrition', /Crecimiento y nutrición/, /^(Agregar|Añadir)$/);
   await open('anemia', /Crecimiento y nutrición/, /Registrar datos de crecimiento|Registrar entregas/);
   await open('vaccine', /Vacunación/, /Registrar inmunizaciones|Actualizar/);
+
+  // Fill, save, then confirm on the server and after reloading the chart.
+  const saves: Array<Record<string, unknown>> = [];
+  const save = async (name: string, run: (entry: Record<string, unknown>) => Promise<void>) => {
+    problems.length = 0;
+    const entry: Record<string, unknown> = { name };
+    saves.push(entry);
+    try {
+      await run(entry);
+    } catch (error) {
+      entry.failed = String(error).slice(0, 600);
+    }
+    entry.problems = [...new Set(problems)];
+    entry.notices = await page.locator('[role=alert],[role=status],.cds--form-requirement').allInnerTexts().catch(() => []);
+    await page.screenshot({ path: path.join(output, `save-${name}.png`) });
+    fs.writeFileSync(path.join(output, 'saves.json'), JSON.stringify(saves, null, 2));
+  };
+  const chart = `/openmrs/spa/patient/${patientUuid}/chart/cred-dashboard`;
+
+  await save('growth', async entry => {
+    await page.goto(chart);
+    await page.getByRole('tab', { name: /Crecimiento y nutrición/ }).click({ timeout: 60_000 });
+    await page.getByRole('button', { name: /Registrar datos de crecimiento/ }).click();
+    for (const [field, value] of Object.entries({ temperature: '36.8', weight: '7.4', height: '66', headCircumference: '42.3' })) {
+      await page.locator(`input[id$="-${field}"]`).fill(value);
+    }
+    await page.screenshot({ path: path.join(output, 'save-growth-filled.png') });
+    await page.getByRole('button', { name: /Guardar y cerrar/ }).click();
+    await page.waitForTimeout(8000);
+    entry.stored = (await json(api, `obs?patient=${patientUuid}&v=custom:(display,value,interpretation)&limit=50`)).results;
+    await page.reload();
+    await page.getByRole('tab', { name: /Crecimiento y nutrición/ }).click({ timeout: 60_000 });
+    await page.waitForTimeout(8000);
+    entry.shownAfterReload = /7[.,]4/.test(await page.locator('body').innerText());
+    await page.screenshot({ path: path.join(output, 'save-growth-reopened.png'), fullPage: true });
+  });
+
+  await save('vaccine', async entry => {
+    await page.goto(chart);
+    await page.getByRole('tab', { name: /Vacunación/ }).click({ timeout: 60_000 });
+    await page.getByRole('button', { name: /Registrar inmunizaciones/ }).click();
+    await page.locator('#immunization').getByRole('combobox').click();
+    entry.vaccines = await page.getByRole('option').allInnerTexts();
+    await page.getByRole('option', { name: /pentavalente/i }).first().click();
+    await page.waitForTimeout(1500);
+    if (await page.locator('#sequence').count()) {
+      await page.locator('#sequence').getByRole('combobox').click();
+      entry.doses = await page.getByRole('option').allInnerTexts();
+      await page.getByRole('option').first().click();
+    }
+    await page.screenshot({ path: path.join(output, 'save-vaccine-filled.png') });
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await page.waitForTimeout(8000);
+    const bundle = await (await api.get(`/openmrs/ws/fhir2/R4/Immunization?patient=${patientUuid}`)).json();
+    entry.stored = (bundle.entry ?? []).map(({ resource }: any) => ({
+      vaccine: resource.vaccineCode?.coding?.[0]?.display ?? resource.vaccineCode?.text,
+      dose: resource.protocolApplied?.[0]?.doseNumberPositiveInt,
+      date: resource.occurrenceDateTime,
+    }));
+    await page.goto(chart);
+    await page.getByRole('tab', { name: /Vacunación/ }).click({ timeout: 60_000 });
+    await page.waitForTimeout(8000);
+    entry.shownAfterReload = /pentavalente/i.test(await page.locator('main').innerText());
+    await page.screenshot({ path: path.join(output, 'save-vaccine-reopened.png'), fullPage: true });
+  });
+
+  await save('control', async entry => {
+    await page.goto(chart);
+    await page.getByRole('button', { name: /Abrir formularios del control/ }).first().click({ timeout: 60_000 });
+    await page.getByRole('button', { name: /Empezar Control/ }).click();
+    await page.waitForTimeout(8000);
+    entry.forms = (await page.locator('label, h1, h2, h3, h4, h5').allInnerTexts()).map(text => text.trim()).filter(Boolean).slice(-80);
+    entry.buttons = (await page.getByRole('button').allInnerTexts()).map(text => text.trim()).filter(Boolean);
+  });
 });
