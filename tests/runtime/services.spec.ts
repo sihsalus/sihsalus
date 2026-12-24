@@ -330,7 +330,8 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
       if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
       const order = panel.getByText(oldOrder.orderNumber, { exact: true });
       await order.waitFor();
-      return order.locator('xpath=ancestor::div[descendant::button][1]');
+      // The buttons arrive after the data: a block with two order numbers is the one of the whole patient.
+      return order.locator('xpath=ancestor::div[descendant::button and count(descendant::*[normalize-space(text())="Número de orden:"])=1][1]');
     };
     await (await detailsOf()).getByRole('button', { name: 'Iniciar procesamiento de la solicitud' }).first().click();
     await page.getByRole('button', { name: 'Iniciar procesamiento', exact: true }).click();
@@ -505,7 +506,7 @@ test('the doctor changes what was ordered', async ({ browser }) => {
     report.basket = clean(await basket.innerText());
     await sign(/Orden actualizada|Cambios en las órdenes guardados/);
     const active = (await json(admin, `order?patient=${patient}&careSetting=${outpatientCare}&limit=50` +
-      '&v=custom:(uuid,orderNumber,action,type,previousOrder:(uuid))')).results;
+      '&v=custom:(uuid,orderNumber,action,previousOrder:(uuid))')).results;
     const revision = active.find((order: any) => order.previousOrder?.uuid === amoxicillin.uuid);
     expect(revision, 'the server has the new prescription').toBeTruthy();
     report.revision = await readOrder(revision.uuid, ',dose');

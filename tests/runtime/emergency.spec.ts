@@ -90,9 +90,11 @@ const openList = async (page: Page, where = 'emergency') => {
   await page.getByRole('heading', { name: 'Pacientes', exact: true }).waitFor({ timeout: 90_000 });
   await settle(page);
 };
+/** The one of the page: the top bar has another button with the same name, which opens the form of Admission. */
+const addPatient = (page: Page) => page.locator('main').getByRole('button', { name: 'Agregar paciente' }).first();
 const openIntake = async (page: Page) => {
   await openList(page);
-  await page.getByRole('button', { name: 'Agregar paciente' }).first().click();
+  await addPatient(page).click();
   await page.getByText('Registro rápido de emergencias').waitFor();
 };
 const notice = (page: Page, text: string | RegExp) => page.locator(notifications).filter({ hasText: text }).first();
@@ -524,7 +526,7 @@ test('the list has everybody and each patient can be found and moved', async ({ 
     report.general = await readRow(page, 'Noralia');
     await checkLayout(page, 'list');
 
-    await page.getByRole('button', { name: 'Agregar paciente' }).first().click();
+    await addPatient(page).click();
     await page.locator('#patient-search').first().waitFor();
     await expect.soft(page.locator('#patient-search'), 'the form appears once').toHaveCount(1);
     await shot(page, 'list-intake');
