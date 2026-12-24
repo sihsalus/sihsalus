@@ -179,6 +179,10 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
   echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
   SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
     timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
+  STAGE=inventory
+  echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
+    timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/inventory.log" 2>&1 || photos_exit=$?
   (( photos_exit == 0 ))
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
