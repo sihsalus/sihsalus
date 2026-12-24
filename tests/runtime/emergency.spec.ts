@@ -63,8 +63,9 @@ test('prepare the staff and the patients', async ({ context }) => {
     emergencia: ['SIHSALUS Login', 'Provider', 'Personal de Emergencia'],
     medico: ['SIHSALUS Login', 'Provider', 'Personal de Emergencia', 'SIHSALUS Consulta Externa'],
   }, {
-    // Without it the server refuses to generate the medical record number and nobody can be registered.
-    emergencia: ['Edit Patient Identifiers'],
+    // Without the first the server does not generate the medical record number and nobody can be registered.
+    // Without the second it answers 500 when it reads the vital signs.
+    emergencia: ['Edit Patient Identifiers', 'Get Concept Sources'],
   });
   const eightMonthsAgo = new Date(Date.now() - 245 * 86_400_000).toISOString().slice(0, 10);
   const patients = {
@@ -360,6 +361,8 @@ test('the staff of emergency write the attention, an evolution and the exit', as
     await saveNote.waitFor({ timeout: 60_000 });
     await settle(page);
     report.form = clean(await page.locator('form').filter({ has: saveNote }).innerText());
+    expect.soft(report.form, 'the vital signs of the triage are in sight').toContain('38.4');
+    expect.soft(report.form).not.toContain('No se pudo mostrar esta información');
     report.reason = await page.locator('#emergency-note-visitReason').inputValue();
     expect.soft(report.reason, 'the reason of the triage comes with the patient').toContain('Dolor torácico no cardiogénico');
     await saveNote.click();
