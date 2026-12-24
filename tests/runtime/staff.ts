@@ -174,6 +174,12 @@ export async function inspectLayout(page: Page, rootSelector = 'main') {
       outside: [...root.querySelectorAll('*')]
         .filter(node => visible(node) && node.getBoundingClientRect().right > innerWidth + 1 && !isInsideScroller(node))
         .map(node => `${node.tagName} ${node.className} ${node.textContent?.trim().slice(0, 40)}`).slice(0, 10),
+      // A panel that has to be moved sideways. Tables, tabs and code may do it; a form may not.
+      sideways: [...root.querySelectorAll('*')]
+        .filter(node => visible(node) && node.scrollWidth > node.clientWidth + 2 && node.clientWidth > 0 &&
+          ['auto', 'scroll'].includes(getComputedStyle(node).overflowX) && !node.querySelector('table') &&
+          !node.closest('table, pre, textarea, input, [role=tablist]') && !node.matches('textarea, input'))
+        .map(node => `${node.tagName} ${String(node.className).slice(0, 80)} ${node.scrollWidth}/${node.clientWidth}`).slice(0, 10),
       unnamed: controls.filter(node => !nameOf(node)).map(node => `${node.tagName} ${node.id} ${node.className}`).slice(0, 10),
       smallTargets: controls
         .map(node => ({ box: (node.closest('label') ?? node).getBoundingClientRect(), text: nameOf(node) }))
