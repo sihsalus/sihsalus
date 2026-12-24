@@ -57,7 +57,9 @@ test('prepare the staff and the patients', async ({ context }) => {
     soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
     imagenes: ['SIHSALUS Login', 'Provider'],
   }, { imagenes: imagingServiceGrant });
+  // Who signs a report needs the registration number: without it the name is left to be written by hand.
   await json(api, `provider/${users.imagenes.provider}/attribute`, { attributeType: registrationAttribute, value: 'CMP 12345' });
+  await json(api, `provider/${users.laboratorio.provider}/attribute`, { attributeType: registrationAttribute, value: 'CTMP 5678' });
   const visitType = (await json(api, 'visittype?v=default')).results[0].uuid;
   const startVisit = async (givenName: string, birthdate: string, visitStart: string) => {
     const uuid = await createPatient(api, location, { gender: 'F', birthdate }, { givenName, familyName: 'Servicios', familyName2: 'Sintetica' });
@@ -372,7 +374,7 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
     await checkLayout(page, 'laboratory-print', 'body');
     await print.click();
     report.printed = await readPrinted(page);
-    for (const text of [oldOrder.orderNumber, 'Perfil medico', 'Perfil laboratorio']) {
+    for (const text of [oldOrder.orderNumber, 'Perfil medico', 'Perfil laboratorio', 'CTMP 5678']) {
       expect.soft(report.printed, `the report has ${text}`).toContain(text);
     }
   });

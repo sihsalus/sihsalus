@@ -64,8 +64,8 @@ test('prepare the staff and the patients', async ({ context }) => {
     medico: ['SIHSALUS Login', 'Provider', 'Personal de Emergencia', 'SIHSALUS Consulta Externa'],
   }, {
     // Without the first the server does not generate the medical record number and nobody can be registered.
-    // Without the second it answers 500 when it reads the vital signs.
-    emergencia: ['Edit Patient Identifiers', 'Get Concept Sources'],
+    // Without the second it answers 500 when it reads the vital signs and without the third, when it makes the label.
+    emergencia: ['Edit Patient Identifiers', 'Get Concept Sources', 'App: Can generate a Patient Identity Sticker'],
   });
   const eightMonthsAgo = new Date(Date.now() - 245 * 86_400_000).toISOString().slice(0, 10);
   const patients = {
@@ -309,6 +309,7 @@ test('triage measures the vital signs and gives a priority', async ({ browser })
     await expect.soft(explanation).toHaveCount(0);
     await priority.getByRole('button', { name: 'Enviar a atención' }).click();
     await notice(page, 'Paciente enviado a atención con prioridad II').waitFor();
+    await expect.soft(rowWith(page, 'Rosalia')).toContainText('Prioridad II', { timeout: 10_000 });
     report.row = await readRow(page, 'Rosalia');
     for (const text of ['Espera atención', 'Prioridad II', 'Dolor torácico no cardiogénico']) {
       expect.soft(JSON.stringify(report.row), `the list says ${text}`).toContain(text);
@@ -332,8 +333,9 @@ test('a healthy infant is not taken for a serious patient', async ({ browser }) 
     await priority.locator('label').filter({ hasText: 'Prioridad IV' }).click();
     await priority.getByRole('button', { name: 'Enviar a atención' }).click();
     await notice(page, 'Paciente enviado a atención con prioridad IV').waitFor();
+    // Long before the refresh of every 30 seconds.
+    await expect.soft(rowWith(page, 'Mateo')).toContainText('Prioridad IV', { timeout: 10_000 });
     report.row = await readRow(page, 'Mateo');
-    expect.soft(JSON.stringify(report.row)).toContain('Prioridad IV');
   });
 });
 
@@ -510,7 +512,7 @@ async function countEntries(admin: APIRequestContext) {
 
 test('the list has everybody and each patient can be found and moved', async ({ browser }) => {
   test.setTimeout(700_000);
-  await asStaff(browser, 'emergencia', 'list', async ({ page, admin, api, report }) => {
+  await asStaff(browser, 'emergencia', 'list', async ({ page, admin, report }) => {
     const patients = page.getByRole('row').filter({ has: page.getByRole('cell') });
     await page.goto(`${spa}/home`);
     // Somebody was looking at another service in Colas de servicio.
@@ -575,8 +577,15 @@ test('the list has everybody and each patient can be found and moved', async ({ 
     await expect.soft(rowWith(page, 'Noralia')).toHaveCount(0);
     await expect.soft(patients).toHaveCount(expected - 1);
 
-    const label = await api.get(`${rest}/patientdocuments/patientIdSticker?patientUuid=${readPatients().infant}&inline=true`);
-    report.label = { status: label.status(), type: label.headers()['content-type'], size: (await label.body()).length };
+    // Headless Chromium has no printer: what counts is that the server makes the document for this profile.
+    const answer = page.waitForResponse(response => response.url().includes('/patientdocuments/patientIdSticker'), { timeout: 60_000 });
+    await chooseFromMenu(page, 'Mateo', 'Imprimir etiqueta');
+    const print = dialog(page).getByRole('button', { name: 'Imprimir', exact: true });
+    await expect.soft(print).toBeEnabled();
+    await checkLayout(page, 'list-label', '.cds--modal-container');
+    await print.click();
+    const label = await answer;
+    report.label = { status: label.status(), type: label.headers()['content-type'] };
     expect.soft(label.status(), 'the label of the patient can be printed').toBe(200);
   });
 });
