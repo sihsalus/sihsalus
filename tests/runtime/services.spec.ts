@@ -304,8 +304,12 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
 
     /** The actions of the old order, among the others of the patient. */
     const detailsOf = async () => {
-      if (!(await panel.getByText(oldOrder.orderNumber, { exact: true }).count())) await patientRow.getByRole('button').first().click();
-      return panel.getByText(oldOrder.orderNumber, { exact: true }).locator('xpath=ancestor::div[descendant::button][1]');
+      // The row may still be open from before: its orders can take a moment to appear, and pressing again would close it.
+      const toggle = patientRow.getByRole('button').first();
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      const order = panel.getByText(oldOrder.orderNumber, { exact: true });
+      await order.waitFor();
+      return order.locator('xpath=ancestor::div[descendant::button][1]');
     };
     await (await detailsOf()).getByRole('button', { name: 'Iniciar procesamiento de la solicitud' }).first().click();
     await page.getByRole('button', { name: 'Iniciar procesamiento', exact: true }).click();
