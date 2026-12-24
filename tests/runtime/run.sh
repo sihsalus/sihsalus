@@ -183,10 +183,16 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
   STAGE=registration
-  echo "Runtime smoke ($MODE): register patients as Admission and Emergency"
+  echo "Runtime smoke ($MODE): register patients as Admission"
   registration_exit=0
   SMOKE_STATE="$STATE" SMOKE_SPEC=registration.spec.ts REGISTRATION_OUTPUT="$EVIDENCE/registration" \
     timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/registration.log" 2>&1 || registration_exit=$?
+  # Emergency registers patients too, and then attends them until they leave.
+  STAGE=emergency
+  echo "Runtime smoke ($MODE): receive, triage, attend and discharge patients as Emergency"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=emergency.spec.ts EMERGENCY_OUTPUT="$EVIDENCE/emergency" \
+    timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/emergency.log" 2>&1 || registration_exit=$?
+  STAGE=registration
   # The address module only adds its pages when OpenMRS starts on a database that already exists.
   echo "Runtime smoke ($MODE): read the list of places again after a restart"
   "${COMPOSE[@]}" restart backend >"$STATE/restart.log" 2>&1

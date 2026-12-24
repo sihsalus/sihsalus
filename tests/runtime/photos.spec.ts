@@ -77,7 +77,6 @@ async function openAs(browser: Browser, profile: string, { camera = true, servic
 }
 
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(output, `${name}.png`) });
-const modal = (page: Page) => page.locator('.cds--modal, [class*=modal i]').filter({ has: page.locator('.cds--modal-header') }).last();
 const openAttachments = async (page: Page, patient: string) => {
   await page.goto(`/openmrs/spa/patient/${patient}/chart/Attachments`);
   await page.getByRole('button', { name: /^(Agregar$|Registrar archivos adjuntos)/ }).first().waitFor({ timeout: 90_000 });

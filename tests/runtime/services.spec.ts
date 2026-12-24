@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  clean, fixture, json, medicalRecordSource, medicalRecordType, messages, rest, spa, staffSuite, viewports, type Entry,
+  clean, createPatient, daysAgo, dialog, dniType, fixture, hoursAgo, json, messages, notifications, readPrinted, rest, rowWith, settle, spa,
+  staffSuite, typeDate, viewports, type Entry,
 } from './staff';
 
 // The home page, the laboratory, imaging, allergies, the vitals header and the MINSA page, each one
@@ -11,6 +12,8 @@ import {
 const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('servicios', process.env.SERVICES_OUTPUT!);
 const patientsPath = path.join(process.env.SMOKE_STATE!, 'servicios-pacientes.json');
 const readPatients = (): Record<string, { uuid: string; visit: string }> => JSON.parse(fs.readFileSync(patientsPath, 'utf8'));
+/** What a test has left in the evidence, for the ones that go on from there. */
+const readEvidence = (file: string) => JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, `${file}.json`), 'utf8'));
 
 const labTests = '020e5471-8750-44f6-82dd-af6d8eb63544';
 const testOrderType = '52a447d3-a64a-11e3-9aeb-50e549534c5e';
@@ -21,7 +24,8 @@ const ordersEncounterType = '39da3525-afe4-45ff-8977-c53b7b359158';
 const outpatientCare = '6f0c9a92-6f24-11e3-af88-005056821db0';
 const unknownEncounterRole = 'a0b03050-c99b-11e0-9572-0800200c9a66';
 const priorities = { emergency: 'e724bdb6-2c75-4b6f-a00c-d43f2c372974', urgent: 'b96959db-2106-4ce7-b39b-6fcb2ca88cda' };
-const dniType = '550e8400-e29b-41d4-a716-446655440001';
+const medications = { amoxicillin: 'fea1180e-c138-4d37-a5c0-4b964cb00808', paracetamol: '2bd33f65-5a26-40fe-acfa-b502e2205297' };
+const threeTimesADay = '136ebdb7-e989-47cf-8ec6-4e8b2ffe0ab5';
 const vitals = {
   systolic: '5085AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
   diastolic: '5086AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
@@ -31,13 +35,7 @@ const vitals = {
   height: '5090AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
 };
 const diagnosis = 'Neumonía adquirida en la comunidad';
-const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace('Z', '+0000');
 const landing = (page: Page) => page.url().replace(fixture.baseURL, '').replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':uuid');
-
-async function settle(page: Page) {
-  await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => undefined);
-  await page.waitForTimeout(1500);
-}
 
 // No role of the content package attends the imaging service yet: this is what the page needs.
 const imagingServiceGrant = [
@@ -61,20 +59,16 @@ test('prepare the staff and the patients', async ({ context }) => {
   }, { imagenes: imagingServiceGrant });
   await json(api, `provider/${users.imagenes.provider}/attribute`, { attributeType: registrationAttribute, value: 'CMP 12345' });
   const visitType = (await json(api, 'visittype?v=default')).results[0].uuid;
-  const createPatient = async (givenName: string, birthdate: string, visitStart: string) => {
-    const { identifier } = await json(api, `idgen/identifiersource/${medicalRecordSource}/identifier`, {});
-    const { uuid } = await json(api, 'patient', {
-      identifiers: [{ identifier, identifierType: medicalRecordType, location, preferred: true }],
-      person: { gender: 'F', birthdate, names: [{ givenName, familyName: 'Servicios', familyName2: 'Sintetica', preferred: true }] },
-    });
+  const startVisit = async (givenName: string, birthdate: string, visitStart: string) => {
+    const uuid = await createPatient(api, location, { gender: 'F', birthdate }, { givenName, familyName: 'Servicios', familyName2: 'Sintetica' });
     const visit = await json(api, 'visit', { patient: uuid, visitType, location, startDatetime: visitStart });
-    return { uuid, visit: visit.uuid };
+    return { uuid, visit: visit.uuid as string };
   };
   const patients = {
-    orders: await createPatient('Ordenes', '1984-03-02', hoursAgo(5 * 24)),
-    allergies: await createPatient('Alergias', '1990-07-15', hoursAgo(3)),
-    vitals: await createPatient('Signos', '1979-11-20', hoursAgo(6)),
-    child: await createPatient('Menor', new Date(Date.now() - 730 * 86_400_000).toISOString().slice(0, 10), hoursAgo(6)),
+    orders: await startVisit('Ordenes', '1984-03-02', hoursAgo(5 * 24)),
+    allergies: await startVisit('Alergias', '1990-07-15', hoursAgo(3)),
+    vitals: await startVisit('Signos', '1979-11-20', hoursAgo(6)),
+    child: await startVisit('Menor', new Date(Date.now() - 730 * 86_400_000).toISOString().slice(0, 10), hoursAgo(6)),
   };
   fs.writeFileSync(patientsPath, JSON.stringify(patients));
 
@@ -96,6 +90,7 @@ test('prepare the staff and the patients', async ({ context }) => {
   collect(catalog);
   const oldTest = tests.find(({ display }) => /hemoglobina/i.test(display)) ?? tests[0];
   expect(oldTest, 'a laboratory test with a number as a result').toBeTruthy();
+  const otherTest = tests.find(({ uuid, display }) => uuid !== oldTest.uuid && !/glucosa/i.test(display));
   const oldEncounter = await createEncounter(patients.orders, hoursAgo(3 * 24), doctor);
   const oldOrder = await json(api, 'order', {
     type: 'testorder', orderType: testOrderType, patient: patients.orders.uuid, concept: oldTest.uuid, encounter: oldEncounter.uuid,
@@ -116,6 +111,28 @@ test('prepare the staff and the patients', async ({ context }) => {
     instructions: `Cayó de una escalera ||priorityUuid:${priorities.urgent}||`,
   });
 
+  // And two medications that the patient is taking.
+  const units = await json(api, 'orderentryconfig');
+  const unit = (kind: string, name: RegExp) => {
+    const found = units[kind].find(({ display }: { display: string }) => name.test(display)) ?? units[kind][0];
+    expect(found, `${kind} ${name}`).toBeTruthy();
+    return found.uuid as string;
+  };
+  const prescribe = async (drugUuid: string, dose: number) => {
+    const drug = await json(api, `drug/${drugUuid}?v=custom:(uuid,display,concept:(uuid))`);
+    const { uuid, orderNumber } = await json(api, 'order', {
+      type: 'drugorder', action: 'NEW', patient: patients.orders.uuid, encounter: oldEncounter.uuid, orderer: doctor, careSetting: outpatientCare,
+      drug: drug.uuid, concept: drug.concept.uuid, dose, doseUnits: unit('drugDosingUnits', /tableta|c[aá]psula|miligramo|^mg$/i),
+      route: unit('drugRoutes', /oral/i), frequency: threeTimesADay, asNeeded: false, numRefills: 0, quantity: 21,
+      quantityUnits: unit('drugDispensingUnits', /tableta|c[aá]psula|unidad/i), duration: 7, durationUnits: unit('durationUnits', /d[ií]a/i),
+      dosingType: 'org.openmrs.SimpleDosingInstructions', dosingInstructions: 'Con agua', orderReasonNonCoded: diagnosis,
+      dateActivated: hoursAgo(2 * 24),
+    });
+    return { uuid, orderNumber, drug: drug.display };
+  };
+  const amoxicillin = await prescribe(medications.amoxicillin, 1);
+  const paracetamol = await prescribe(medications.paracetamol, 1);
+
   // Triage, then a control with other measurements: two records of the same shift.
   const at = (hours: number, values: Entry) => Object.entries(values).map(([name, value]) => ({
     concept: vitals[name as keyof typeof vitals], value, obsDatetime: hoursAgo(hours),
@@ -128,9 +145,9 @@ test('prepare the staff and the patients', async ({ context }) => {
     await createEncounter(patient, hoursAgo(1), users.enfermera.provider, at(1, adult ? { weight: 62, height: 158 } : { weight: 12.1, height: 86 }));
   }
   save('prepared', {
-    tests: tests.length, oldTest, exam, oldEncounter: oldEncounter.uuid, exams: exams.length,
+    tests: tests.length, oldTest, otherTest, exam, oldEncounter: oldEncounter.uuid, exams: exams.length,
     oldOrder: { uuid: oldOrder.uuid, orderNumber: oldOrder.orderNumber, dateActivated: oldOrder.dateActivated },
-    imagingOrder: { uuid: imagingOrder.uuid, orderNumber: imagingOrder.orderNumber },
+    imagingOrder: { uuid: imagingOrder.uuid, orderNumber: imagingOrder.orderNumber }, amoxicillin, paracetamol,
   });
 });
 
@@ -176,10 +193,14 @@ const basketPanel = (page: Page, title: RegExp) =>
   page.getByRole('heading', { name: title }).locator('xpath=ancestor::div[descendant::button][1]');
 const workspaceSearch = (page: Page, label: string) => page.getByRole('searchbox', { name: label });
 
-async function openBasket(page: Page, patient: string) {
+async function openOrders(page: Page, patient: string) {
   await page.goto(`${spa}/patient/${patient}/chart/Orders`);
-  await page.locator('#orderTypeDropdown').waitFor({ timeout: 90_000 });
+  await page.getByRole('searchbox', { name: 'Buscar órdenes' }).waitFor({ timeout: 90_000 });
   await settle(page);
+}
+
+async function openBasket(page: Page, patient: string) {
+  await openOrders(page, patient);
   await page.getByRole('button', { name: 'Canasta de órdenes' }).first().click();
   await page.getByRole('heading', { name: /^Órdenes de laboratorio \(/ }).waitFor();
 }
@@ -194,10 +215,11 @@ test('a doctor orders a laboratory test and an X-ray', async ({ browser }) => {
 
     await basketPanel(page, /^Órdenes de laboratorio \(/).getByRole('button', { name: 'Agregar', exact: true }).click();
     await workspaceSearch(page, 'Buscar por tipo de prueba').fill('glucosa');
-    await page.getByRole('button', { name: 'Agregar a la cesta' }).first().waitFor();
+    const glucose = page.getByRole('listitem').filter({ hasText: /glucosa/i }).first();
+    await glucose.waitFor();
     report.labResults = (await page.getByRole('listitem').filter({ hasText: /glucosa/i }).allInnerTexts()).map(clean).slice(0, 8);
     await shot(page, 'orders-lab-search');
-    await page.getByRole('button', { name: 'Agregar a la cesta' }).first().click();
+    await glucose.getByRole('button', { name: 'Agregar a la canasta' }).click();
     await page.getByRole('button', { name: /^Regresar a la canasta/ }).filter({ visible: true }).click();
     await page.getByRole('heading', { name: /^Órdenes de laboratorio \(1\)/ }).waitFor();
 
@@ -259,11 +281,10 @@ test('a doctor orders a laboratory test and an X-ray', async ({ browser }) => {
     expect.soft(imaging?.instructions).toContain(`||priorityUuid:${priorities.urgent}||`);
     expect.soft(imaging?.orderer.uuid).toBe(readState().users.medico.provider);
 
-    await page.reload();
-    const row = page.getByRole('row').filter({ hasText: imaging?.orderNumber });
-    await row.waitFor({ timeout: 90_000 });
+    const row = rowWith(page, imaging?.orderNumber);
+    await row.waitFor();
     report.row = clean(await row.innerText());
-    expect.soft(report.row).toContain('Urgente');
+    expect.soft(report.row, 'the list has the new order without opening it again').toContain('Urgente');
     expect.soft(report.row, 'the internal mark of the priority is not shown').not.toContain('||');
     await row.getByRole('button').first().click();
     await page.getByText('Diagnóstico presuntivo').filter({ visible: true }).first().waitFor();
@@ -280,7 +301,7 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
   test.setTimeout(900_000);
   await asStaff(browser, 'laboratorio', 'laboratory', async ({ page, admin, report }) => {
     const { uuid: patient } = readPatients().orders;
-    const { oldTest, oldOrder } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
+    const { oldTest, oldOrder } = readEvidence('prepared');
     await page.goto(`${spa}/home/laboratory`);
     const panel = page.getByRole('tabpanel').filter({ visible: true });
     const patientRow = panel.getByRole('row').filter({ hasText: /Ordenes/ }).first();
@@ -332,7 +353,9 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
     report.results = results;
     expect.soft(results.map((obs: any) => [obs.value, obs.order?.orderNumber])).toEqual([[12, oldOrder.orderNumber]]);
 
+    // This list is of one day. The order is of another one.
     await page.getByRole('tab', { name: 'Completadas' }).click();
+    await typeDate(page, panel, daysAgo(5));
     await patientRow.waitFor();
     report.completedRow = clean(await patientRow.innerText());
     await (await detailsOf()).waitFor();
@@ -341,10 +364,16 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
     await checkLayout(page, 'laboratory-completed', 'body');
     await patientRow.getByRole('button', { name: 'Acciones' }).click();
     await page.getByText('Imprimir resultados', { exact: true }).filter({ visible: true }).click();
-    await page.locator('.cds--modal-container').filter({ visible: true }).getByRole('button', { name: 'Imprimir', exact: true }).waitFor();
+    const print = dialog(page).getByRole('button', { name: 'Imprimir', exact: true });
+    await print.waitFor();
     await page.waitForTimeout(2500);
-    report.printed = clean((await page.locator('.cds--modal-container').filter({ visible: true }).allInnerTexts()).join(' ')).slice(0, 2500);
+    report.preview = clean((await dialog(page).allInnerTexts()).join(' ')).slice(0, 2500);
     await checkLayout(page, 'laboratory-print', 'body');
+    await print.click();
+    report.printed = await readPrinted(page);
+    for (const text of [oldOrder.orderNumber, 'Perfil medico', 'Perfil laboratorio']) {
+      expect.soft(report.printed, `the report has ${text}`).toContain(text);
+    }
   });
 });
 
@@ -352,7 +381,7 @@ test('the laboratory attends an order of a previous day', async ({ browser }) =>
 test('the imaging service performs an X-ray and reports it', async ({ browser }) => {
   test.setTimeout(900_000);
   await asStaff(browser, 'imagenes', 'imaging-service', async ({ page, admin, report }) => {
-    const { exam, imagingOrder, oldEncounter } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
+    const { exam, imagingOrder, oldEncounter } = readEvidence('prepared');
     const observations = async () => (await json(admin, `encounter/${oldEncounter}?v=custom:(obs:(uuid,display,order:(uuid)))`)).obs;
     const before = await observations();
     await page.goto(`${spa}/home/imaging`);
@@ -390,12 +419,12 @@ test('the imaging service performs an X-ray and reports it', async ({ browser })
     await row.waitFor();
     report.finishedRow = clean(await row.innerText());
     await row.getByRole('button', { name: /^Ver informe/ }).click();
-    const modal = page.locator('.cds--modal-container').filter({ visible: true });
-    await modal.getByText('Fractura de platillo tibial externo').waitFor();
-    report.printed = clean(await modal.innerText());
+    await dialog(page).getByText('Fractura de platillo tibial externo').waitFor();
+    await checkLayout(page, 'imaging-report', 'body');
+    await dialog(page).getByRole('button', { name: 'Imprimir', exact: true }).click();
+    report.printed = await readPrinted(page);
     expect.soft(report.printed, 'the author signs the report').toContain('Perfil imagenes');
     expect.soft(report.printed, 'with the registration number').toContain('CMP 12345');
-    await checkLayout(page, 'imaging-report', 'body');
 
     report.saved = await json(admin, `order/${imagingOrder.uuid}?v=custom:(orderNumber,fulfillerStatus,fulfillerComment)`);
     expect.soft((report.saved as any).fulfillerStatus).toBe('COMPLETED');
@@ -410,9 +439,9 @@ test('the doctor reads the result', async ({ browser }) => {
   test.setTimeout(400_000);
   await asStaff(browser, 'medico', 'orders-result', async ({ page, report }) => {
     const { uuid: patient } = readPatients().orders;
-    const { imagingOrder, oldOrder } = JSON.parse(fs.readFileSync(path.join(process.env.SERVICES_OUTPUT!, 'prepared.json'), 'utf8'));
+    const { imagingOrder, oldOrder } = readEvidence('prepared');
     await page.goto(`${spa}/patient/${patient}/chart/Orders`);
-    const row = page.getByRole('row').filter({ hasText: oldOrder.orderNumber });
+    const row = rowWith(page, oldOrder.orderNumber);
     await row.waitFor({ timeout: 90_000 });
     report.row = clean(await row.innerText());
     expect.soft(report.row).toMatch(/Completad/);
@@ -422,7 +451,7 @@ test('the doctor reads the result', async ({ browser }) => {
     await shot(page, 'orders-result', true);
     await row.getByRole('button').first().click();
 
-    const imagingRow = page.getByRole('row').filter({ hasText: imagingOrder.orderNumber });
+    const imagingRow = rowWith(page, imagingOrder.orderNumber);
     report.imagingRow = clean(await imagingRow.innerText());
     expect.soft(report.imagingRow).toMatch(/Completad/);
     await imagingRow.getByRole('button').first().click();
@@ -430,6 +459,123 @@ test('the doctor reads the result', async ({ browser }) => {
     report.imagingReport = clean(await page.locator('main').first().innerText()).slice(0, 2500);
     expect.soft(report.imagingReport, 'the findings too').toContain('Trazo de fractura');
     await checkLayout(page, 'orders-imaging-report');
+  });
+});
+
+test('the doctor changes what was ordered', async ({ browser }) => {
+  test.setTimeout(900_000);
+  await asStaff(browser, 'medico', 'orders-changes', async ({ page, admin, report }) => {
+    const { uuid: patient } = readPatients().orders;
+    const { amoxicillin, oldEncounter, oldOrder, otherTest, paracetamol } = readEvidence('prepared');
+    const testToCancel = await json(admin, 'order', {
+      type: 'testorder', orderType: testOrderType, patient, concept: otherTest.uuid, encounter: oldEncounter, careSetting: outpatientCare,
+      orderer: readState().users.medico.provider, urgency: 'ROUTINE', dateActivated: hoursAgo(1),
+    });
+    const readOrder = (uuid: string, fields = '') =>
+      json(admin, `order/${uuid}?v=custom:(uuid,orderNumber,action,dateStopped,fulfillerStatus,fulfillerComment,previousOrder:(uuid)${fields})`);
+    const chooseFromMenu = async (orderNumber: string, option: string) => {
+      await rowWith(page, orderNumber).getByRole('button', { name: /^Más opciones/ }).click();
+      await page.getByRole('menuitem', { name: option }).click();
+    };
+    const sign = async (message: RegExp) => {
+      await page.getByRole('button', { name: 'Firmar y cerrar' }).click();
+      await page.locator(notifications).filter({ hasText: message }).first().waitFor();
+      await settle(page);
+    };
+    const basket = page.getByRole('heading', { name: /^Órdenes de medicamentos \(/ }).locator('xpath=ancestor::div[contains(@class, "cds--tile")][1]');
+
+    await openOrders(page, patient);
+    report.rows = (await page.getByRole('row').allInnerTexts()).map(clean);
+    await rowWith(page, amoxicillin.orderNumber).getByRole('button', { name: /^Más opciones/ }).click();
+    report.medicationMenu = (await page.getByRole('menuitem').filter({ visible: true }).allInnerTexts()).map(clean);
+    await shot(page, 'orders-medication-menu');
+    await page.keyboard.press('Escape');
+
+    // Another dose.
+    await chooseFromMenu(amoxicillin.orderNumber, 'Modificar orden');
+    await basket.getByRole('listitem').first().click();
+    await page.locator('#doseSelection').waitFor();
+    await settle(page);
+    report.medicationForm = await page.locator('#drugOrderForm input').evaluateAll(inputs =>
+      Object.fromEntries((inputs as HTMLInputElement[]).filter(({ id }) => id).map(({ id, value }) => [id, value])));
+    await checkLayout(page, 'orders-medication-form', 'body');
+    await page.locator('#doseSelection').fill('2');
+    await page.getByRole('button', { name: 'Guardar prescripción' }).click();
+    await page.getByRole('heading', { name: /^Órdenes de medicamentos \(1\)/ }).waitFor();
+    report.basket = clean(await basket.innerText());
+    await sign(/Orden actualizada|Cambios en las órdenes guardados/);
+    const active = (await json(admin, `order?patient=${patient}&careSetting=${outpatientCare}&limit=50` +
+      '&v=custom:(uuid,orderNumber,action,type,previousOrder:(uuid))')).results;
+    const revision = active.find((order: any) => order.previousOrder?.uuid === amoxicillin.uuid);
+    expect(revision, 'the server has the new prescription').toBeTruthy();
+    report.revision = await readOrder(revision.uuid, ',dose');
+    report.replaced = await readOrder(amoxicillin.uuid);
+    expect.soft((report.revision as any).dose).toBe(2);
+    expect.soft((report.replaced as any).dateStopped, 'the previous prescription stops').toBeTruthy();
+    await expect.soft(rowWith(page, amoxicillin.orderNumber)).toContainText('Reemplazada');
+    await expect.soft(rowWith(page, revision.orderNumber)).toContainText('Pendiente');
+
+    // It is not taken any more.
+    await chooseFromMenu(paracetamol.orderNumber, 'Descontinuar');
+    await page.getByRole('heading', { name: /^Órdenes de medicamentos \(1\)/ }).waitFor();
+    report.basketToDiscontinue = clean(await basket.innerText());
+    await shot(page, 'orders-medication-discontinue');
+    await sign(/Orden descontinuada|Cambios en las órdenes guardados/);
+    report.discontinued = await readOrder(paracetamol.uuid);
+    expect.soft((report.discontinued as any).dateStopped, 'the medication stops').toBeTruthy();
+    await expect.soft(rowWith(page, paracetamol.orderNumber)).toContainText('Descontinuada');
+
+    // An exam that cannot be done.
+    await chooseFromMenu(testToCancel.orderNumber, 'Cancelar orden');
+    const cancel = page.getByRole('button', { name: 'Cancelar orden', exact: true });
+    await cancel.click();
+    await page.getByText('El motivo de cancelación es obligatorio').waitFor();
+    await checkLayout(page, 'orders-cancel', 'body');
+    await page.getByRole('button', { name: 'No hay reactivo', exact: true }).click();
+    await cancel.click();
+    await page.locator(notifications).filter({ hasText: 'Orden cancelada' }).first().waitFor();
+    report.cancelled = await readOrder(testToCancel.uuid);
+    expect.soft(report.cancelled).toMatchObject({ fulfillerStatus: 'DECLINED', fulfillerComment: 'No hay reactivo' });
+    const cancelledRow = rowWith(page, testToCancel.orderNumber);
+    await expect.soft(cancelledRow).toContainText('Cancelada');
+    await cancelledRow.getByRole('button').first().click();
+    await expect.soft(page.getByText('Motivo de cancelación').filter({ visible: true }).first()).toBeVisible();
+    await expect.soft(page.getByText('No hay reactivo').filter({ visible: true }).first()).toBeVisible();
+    await checkLayout(page, 'orders-details');
+
+    // Finding an order, and the list on paper.
+    const count = page.getByText(/^(\d+ de )?\d+ órdenes$/).filter({ visible: true }).first();
+    report.total = clean(await count.innerText());
+    await page.getByRole('searchbox', { name: 'Buscar órdenes' }).fill('amoxi pendiente');
+    await expect.soft(count).toHaveText(/^1 de /);
+    await expect.soft(rowWith(page, revision.orderNumber)).toBeVisible();
+    await page.getByRole('button', { name: 'Limpiar filtros' }).click();
+    await expect.soft(count).toHaveText(report.total as string);
+    report.filters = await page.locator('main select').evaluateAll(lists => (lists as HTMLSelectElement[]).map(list =>
+      ({ name: list.labels?.[0]?.innerText, options: [...list.options].map(option => option.text) })));
+    await page.getByRole('combobox', { name: 'Estado' }).selectOption({ label: 'Descontinuada' });
+    await expect.soft(count).toHaveText(/^1 de /);
+    await checkLayout(page, 'orders-filtered');
+    await page.getByRole('button', { name: 'Limpiar filtros' }).click();
+    await page.getByRole('button', { name: 'Imprimir', exact: true }).click();
+    report.printed = await readPrinted(page);
+    for (const text of [amoxicillin.orderNumber, paracetamol.orderNumber, 'Reemplazada', 'Descontinuada', 'Cancelada']) {
+      expect.soft(report.printed, `the list on paper has ${text}`).toContain(text);
+    }
+    expect.soft(report.printed, 'the internal mark of the priority is not printed').not.toContain('||');
+    await typeDate(page, page.locator('main'), daysAgo(1), 0);
+    await typeDate(page, page.locator('main'), daysAgo(0), 1);
+    await expect.soft(count).toHaveText(/^\d+ de /);
+    await expect.soft(rowWith(page, revision.orderNumber)).toBeVisible();
+    await expect.soft(rowWith(page, oldOrder.orderNumber), 'an order of three days ago').toHaveCount(0);
+    await shot(page, 'orders-dates');
+
+    await page.goto(`${spa}/patient/${patient}/chart/Medications`);
+    const medicationsPage = page.locator('main').first();
+    await medicationsPage.getByText(/amoxicilina/i).first().waitFor({ timeout: 90_000 });
+    await settle(page);
+    report.activeMedications = clean(await medicationsPage.innerText()).slice(0, 2500);
+    await shot(page, 'orders-active-medications', true);
   });
 });
 

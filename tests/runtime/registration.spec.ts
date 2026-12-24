@@ -1,11 +1,11 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 import {
-  clean, fixture, json, medicalRecordSource, medicalRecordType, messages, notifications, openAdminSession, rest, spa, staffSuite,
-  type Entry,
+  clean, fixture, json, medicalRecordSource, medicalRecordType, messages, notifications, openAdminSession, readPatient, rest, spa,
+  staffSuite, typeDate, type Entry,
 } from './staff';
 
-// Registering patients the way staff do: Admission and Emergency, never as an administrator.
+// Registering patients the way Admission and clinical staff do, never as an administrator. Emergency has its own suite.
 // Every person is invented here and the environment is destroyed afterwards.
 const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('registro', process.env.REGISTRATION_OUTPUT!);
 const attributes = {
@@ -13,7 +13,6 @@ const attributes = {
   documentNumber: 'c0d1a2b3-4e5f-4a6b-9c7d-8e9f0a1b2c3d',
   verification: 'a7e3f8c1-2d4b-4f9a-8c6e-1b2d3f4a5c6e',
   identification: '787f1ea9-1792-45e5-9076-699b1a0638cb',
-  communication: 'ee0fb3c8-0432-4035-97c1-e2315d347310',
   responsibleType: '0f2f2f40-c978-491f-8931-8febaafeec84',
 };
 
@@ -29,15 +28,6 @@ const sectionTab = (page: Page, section: string, name: string, index = 0) =>
   page.locator(`#${section}`).getByRole('tab', { name, exact: true }).nth(index);
 const progress = async (page: Page) =>
   clean((await page.getByText(/^(Faltan? \d+ datos?|Listo para registrar)$/).allInnerTexts()).join(' | '));
-
-async function typeDate(page: Page, id: string, [day, month, year]: [string, string, string]) {
-  const field = page.locator(`[id="${id}"]`);
-  for (const [type, value] of [['day', day], ['month', month], ['year', year]] as const) {
-    await field.locator(`[role=spinbutton][data-type=${type}]`).click();
-    await page.keyboard.type(value, { delay: 40 });
-  }
-  await page.keyboard.press('Tab');
-}
 
 async function typeNames(page: Page, names: { givenName: string; middleName?: string; familyName: string; familyName2: string }) {
   for (const [id, value] of Object.entries(names)) await page.locator(`#${id}`).fill(value);
@@ -125,29 +115,6 @@ async function submit(page: Page, name: string, report: Entry) {
   return /HC (\S+)/.exec(report.successMessage as string)?.[1] ?? '';
 }
 
-async function readPatient(admin: APIRequestContext, search: string) {
-  const found = (await json(admin, `patient?q=${encodeURIComponent(search)}&v=custom:(uuid)`)).results;
-  expect(found, `patients found by ${search}`).toHaveLength(1);
-  const uuid = found[0].uuid as string;
-  const fields = 'uuid,identifiers:(identifier,identifierType:(uuid,display)),person:(gender,birthdate,birthdateEstimated,' +
-    'names:(givenName,middleName,familyName,familyName2),addresses:(country,address1,stateProvince,countyDistrict,cityVillage,address4),' +
-    'attributes:(attributeType:(uuid,display),value))';
-  const patient = await json(admin, `patient/${uuid}?v=custom:(${fields})`);
-  const relationships = (await json(admin, `relationship?person=${uuid}&v=custom:(personA:(uuid,display,gender,birthdateEstimated),` +
-    'personB:(uuid),relationshipType:(uuid,displayAIsToB))')).results;
-  const flags = await admin.get(`${rest}/patientflags/patientflag?patient=${uuid}&v=default`);
-  return {
-    uuid,
-    patient,
-    relationships,
-    flags: flags.ok() ? (await flags.json()).results?.map((flag: any) => flag.display ?? flag.name ?? flag.message) : flags.status(),
-    attribute: (type: string) => {
-      const value = patient.person.attributes.find((item: any) => item.attributeType.uuid === type)?.value;
-      return value?.display ?? value;
-    },
-  };
-}
-
 async function readPerson(admin: APIRequestContext, uuid: string) {
   const person = await json(admin, `person/${uuid}?v=custom:(uuid,display,age,birthdateEstimated,gender,attributes:(attributeType:(uuid),value))`);
   const value = (type: string) => {
@@ -161,11 +128,7 @@ test('prepare the staff', async ({ context }) => {
   test.setTimeout(300_000);
   await prepareStaff(context.request, {
     admision: ['SIHSALUS Login', 'Provider', 'Admision'],
-    emergencia: ['SIHSALUS Login', 'Provider', 'Personal de Emergencia'],
     enfermera: ['SIHSALUS Login', 'Provider', 'Enfermera', 'Admision'],
-  }, {
-    // Without it the server refuses to generate the medical record number and nobody can be registered.
-    emergencia: ['Edit Patient Identifiers'],
   });
 });
 
@@ -220,7 +183,7 @@ test('admission registers an adult with DNI and goes on with the patient', async
     await lookup.getByText(/Sin coincidencias locales/).waitFor();
     report.lookup = clean(await lookup.innerText()).slice(0, 700);
     await typeNames(page, { givenName: 'Alonso', middleName: 'Mateo', familyName: 'Prueba', familyName2: 'Documentada' });
-    await typeDate(page, 'birthdate', ['14', '05', '1990']);
+    await typeDate(page, page.locator('#birthdate'), ['14', '05', '1990']);
     await page.locator('label[for="gender-option-male"]').click();
     await typeAddress(page);
     report.insuranceOptions = await chooseInsurance(page);
@@ -266,7 +229,7 @@ test('admission is warned before registering someone twice', async ({ browser })
     report.similar = { text: clean(await link.locator('xpath=ancestor::li').innerText()), href: await link.getAttribute('href') };
     await notice.scrollIntoViewIfNeeded();
     await checkLayout(page, 'similar-patients');
-    await typeDate(page, 'birthdate', ['02', '11', '2015']);
+    await typeDate(page, page.locator('#birthdate'), ['02', '11', '2015']);
     await expect.soft(notice, 'another age is another person').toHaveCount(0);
   });
 });
@@ -302,7 +265,7 @@ test('admission registers a child with the mother', async ({ browser }) => {
     await openRegistration(page);
     await page.locator('#identityLookup input[name^="identifiers"]').first().fill('91234567');
     await typeNames(page, { givenName: 'Killa', familyName: 'Infante', familyName2: 'Sintetica' });
-    await typeDate(page, 'birthdate', ['10', '02', '2024']);
+    await typeDate(page, page.locator('#birthdate'), ['10', '02', '2024']);
     await page.locator('label[for="gender-option-female"]').click();
     await page.getByRole('link', { name: 'Menor de edad: registrar responsable' }).waitFor();
     report.childNote = clean(await page.locator('#demographics').innerText()).slice(-260);
@@ -346,7 +309,7 @@ async function typeChild(page: Page, givenName: string, ageInDays: number) {
   await page.locator('#patient-document-type').selectOption({ label: 'Sin documento' });
   await typeNames(page, { givenName, familyName: 'Infante', familyName2: 'Sintetica' });
   const [year, month, day] = new Date(Date.now() - ageInDays * 86_400_000).toISOString().slice(0, 10).split('-');
-  await typeDate(page, 'birthdate', [day, month, year]);
+  await typeDate(page, page.locator('#birthdate'), [day, month, year]);
   await page.locator('label[for="gender-option-female"]').click();
   await typeAddress(page);
   await chooseInsurance(page);
@@ -524,7 +487,7 @@ test('clinical staff end in the chart and can correct the details', async ({ bro
     await openRegistration(page);
     await page.locator('#identityLookup input[name^="identifiers"]').first().fill('45678913');
     await typeNames(page, { givenName: 'Berta', familyName: 'Clinica', familyName2: 'Sintetica' });
-    await typeDate(page, 'birthdate', ['01', '01', '1985']);
+    await typeDate(page, page.locator('#birthdate'), ['01', '01', '1985']);
     await page.locator('label[for="gender-option-female"]').click();
     await typeAddress(page);
     await chooseInsurance(page);
@@ -544,120 +507,6 @@ test('clinical staff end in the chart and can correct the details', async ({ bro
     report.afterEditing = await messages(page);
     const phone = (await readPatient(admin, '45678913')).patient.person.attributes.find((item: any) => item.value === '987654321');
     expect.soft(phone, 'the new phone is stored').toBeTruthy();
-  });
-});
-
-// ---------- Emergency ----------
-const openEmergency = async (page: Page) => {
-  await page.goto(`${spa}/emergency`);
-  await page.getByRole('button', { name: 'Agregar paciente' }).first().click({ timeout: 90_000 });
-  await page.getByText('Registro rápido de emergencias').waitFor();
-};
-
-async function sendToQueue(page: Page, name: string, report: Entry) {
-  const send = page.getByRole('button', { name: /^Enviar a (atención inmediata|cola de triaje)$/ });
-  await send.waitFor({ timeout: 60_000 });
-  report.messagesAfterSaving = await messages(page);
-  await shot(page, `${name}-registered`);
-  if (!(await send.isEnabled())) await page.getByText('Urgencia', { exact: true }).click();
-  await send.click();
-  await page.getByText('Confirmado', { exact: true }).first().waitFor();
-  await page.waitForTimeout(2500);
-  report.confirmation = clean(await page.locator('body').innerText()).slice(-900);
-  report.messagesAfterQueueing = await messages(page);
-  await shot(page, `${name}-confirmation`);
-}
-
-async function readQueueRow(page: Page, text: string) {
-  await page.goto(`${spa}/emergency`);
-  const row = page.getByRole('row').filter({ hasText: text }).first();
-  await row.waitFor({ timeout: 90_000 });
-  const headers = (await page.getByRole('columnheader').allInnerTexts()).map(clean);
-  const cells = (await row.getByRole('cell').allInnerTexts()).map(clean);
-  return Object.fromEntries(headers.map((header, index) => [header || index, cells[index]]));
-}
-
-test('emergency registers a patient nobody can identify with the mother', async ({ browser }) => {
-  test.setTimeout(500_000);
-  await asStaff(browser, 'emergencia', 'emergency-unidentified', async ({ page, admin, report }) => {
-    await openEmergency(page);
-    await checkLayout(page, 'emergency-search', 'body');
-    await page.getByRole('button', { name: 'Sin identificar o sin poder comunicarse' }).click();
-    await page.locator('#gender-unknown').selectOption({ label: 'Masculino' });
-    await page.locator('#yearsEstimated').fill('30');
-    report.communicationOptions = (await page.locator('#communicationCondition option').allInnerTexts()).map(clean);
-    report.responsibleOptions = (await page.locator('#responsibleType option').allInnerTexts()).map(clean);
-    await page.locator('#communicationCondition').selectOption({ label: 'Inconsciente' });
-    await page.locator('#responsibleType').selectOption({ label: 'Madre' });
-    await page.locator('#companionName').fill('Delia Sintetica Ficticia');
-    await page.locator('#companionAge').fill('55');
-    await checkLayout(page, 'emergency-unidentified', 'body');
-    await page.getByRole('button', { name: 'Registrar paciente', exact: true }).click();
-    await sendToQueue(page, 'emergency-unidentified', report);
-    const number = /\((\w+)\)/.exec(report.confirmation as string)?.[1] ?? '';
-    report.number = number;
-    const saved = await readPatient(admin, number);
-    report.saved = saved;
-    expect.soft(saved.attribute(attributes.identification), 'identification status').toMatch(/no identificado/i);
-    expect.soft(saved.attribute(attributes.communication), 'communication').toMatch(/inconsciente/i);
-    expect.soft(saved.attribute(attributes.responsibleType), 'type of responsible person').toMatch(/madre/i);
-    expect.soft(saved.patient.identifiers).toHaveLength(1);
-    expect.soft(saved.patient.person.addresses ?? []).toEqual([]);
-    report.visits = (await json(admin, `visit?patient=${saved.uuid}&v=custom:(uuid,visitType:(display),attributes:(attributeType:(display),value))`)).results;
-    expect.soft(JSON.stringify(report.visits), 'without permission to link her, the visit keeps the mother').toContain('Delia Sintetica Ficticia');
-    report.queueRow = await readQueueRow(page, number);
-    await checkLayout(page, 'emergency-queue');
-  });
-});
-
-test('emergency registers someone who arrived alone', async ({ browser }) => {
-  test.setTimeout(400_000);
-  await asStaff(browser, 'emergencia', 'emergency-alone', async ({ page, admin, report }) => {
-    await openEmergency(page);
-    await page.getByRole('button', { name: 'Registrar nuevo paciente' }).click();
-    await page.locator('#identifier').fill('45678914');
-    await page.locator('#familyName').fill('Solitario');
-    await page.locator('#givenName').fill('Efrain');
-    await page.locator('#gender').selectOption({ label: 'Masculino' });
-    await page.getByRole('tab', { name: 'No', exact: true }).first().click();
-    await page.locator('#gender-unknown').selectOption({ label: 'Masculino' });
-    await page.locator('#yearsEstimated').fill('60');
-    await page.locator('#communicationCondition').selectOption({ label: 'Desorientado' }).catch(async () => {
-      await page.locator('#communicationCondition').selectOption({ index: 2 });
-    });
-    await page.locator('#responsibleType').selectOption({ label: 'Llegó sin acompañante' });
-    await expect.soft(page.locator('#companionName')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Registrar paciente', exact: true }).click();
-    await sendToQueue(page, 'emergency-alone', report);
-    const number = /\((\w+)\)/.exec(report.confirmation as string)?.[1] ?? '';
-    const saved = await readPatient(admin, number);
-    report.saved = saved;
-    expect.soft(saved.patient.identifiers, 'the document typed before is not of this patient').toHaveLength(1);
-    expect.soft(saved.attribute(attributes.responsibleType)).toBeTruthy();
-    expect.soft(JSON.stringify(saved.patient)).not.toMatch(/Solitario|45678914/);
-  });
-});
-
-test('emergency finds a patient with the keyboard', async ({ browser }) => {
-  test.setTimeout(400_000);
-  await asStaff(browser, 'emergencia', 'emergency-keyboard', async ({ page, report }) => {
-    await openEmergency(page);
-    await page.locator('#patient-search').fill('45678912');
-    const result = page.locator('ul li button').filter({ hasText: /Alonso/i }).first();
-    await result.waitFor({ timeout: 60_000 });
-    report.result = clean(await result.innerText());
-    await checkLayout(page, 'emergency-results', 'body');
-    await page.locator('#patient-search').focus();
-    let reached = false;
-    for (let step = 0; step < 12 && !reached; step += 1) {
-      await page.keyboard.press('Tab');
-      reached = await result.evaluate(button => document.activeElement === button);
-    }
-    expect.soft(reached, 'the result is reached with Tab').toBe(true);
-    await shot(page, 'emergency-keyboard-focus');
-    await page.keyboard.press('Enter');
-    await page.getByRole('button', { name: 'Cambiar', exact: true }).first().waitFor();
-    await checkLayout(page, 'emergency-selected', 'body');
   });
 });
 

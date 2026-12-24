@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Browser, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -12,6 +12,7 @@ if (fixture.baseURL !== 'http://127.0.0.1' || fixture.mode !== 'local') {
 export const rest = '/openmrs/ws/rest/v1';
 export const spa = '/openmrs/spa';
 export const medicalRecordType = '05a29f94-c0ed-11e2-94be-8c13b969e334';
+export const dniType = '550e8400-e29b-41d4-a716-446655440001';
 export const medicalRecordSource = '8549f706-7e85-4c1d-9424-217d50a2988b';
 export const viewports = {
   desktop: { width: 1440, height: 900 },
@@ -32,6 +33,7 @@ export interface StaffSession {
 }
 
 export const clean = (text: string) => text.replace(/\s+/g, ' ').trim();
+export const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace('Z', '+0000');
 const passwords = [process.env.SMOKE_REPLACEMENT_PASSWORD!, process.env.SMOKE_INITIAL_PASSWORD!];
 
 export async function json(api: APIRequestContext, url: string, data?: unknown) {
@@ -60,9 +62,93 @@ export async function readAll(api: APIRequestContext, resource: string) {
   }
 }
 
+/** Registers an invented patient. */
+export async function createPatient(api: APIRequestContext, location: string, person: Entry, name: Entry, dni?: string) {
+  const { identifier } = await json(api, `idgen/identifiersource/${medicalRecordSource}/identifier`, {});
+  const { uuid } = await json(api, 'patient', {
+    identifiers: [
+      { identifier, identifierType: medicalRecordType, location, preferred: true },
+      ...(dni ? [{ identifier: dni, identifierType: dniType, location, preferred: false }] : []),
+    ],
+    person: { ...person, names: [{ ...name, preferred: true }] },
+  });
+  return uuid as string;
+}
+
+/** A patient as the server has it, with the people who answer for them and the flags of the chart. */
+export async function readPatient(admin: APIRequestContext, search: string) {
+  const found = (await json(admin, `patient?q=${encodeURIComponent(search)}&v=custom:(uuid)`)).results;
+  expect(found, `patients found by ${search}`).toHaveLength(1);
+  const uuid = found[0].uuid as string;
+  const fields = 'uuid,identifiers:(identifier,identifierType:(uuid,display)),person:(gender,birthdate,birthdateEstimated,' +
+    'names:(givenName,middleName,familyName,familyName2),addresses:(country,address1,stateProvince,countyDistrict,cityVillage,address4),' +
+    'attributes:(attributeType:(uuid,display),value))';
+  const patient = await json(admin, `patient/${uuid}?v=custom:(${fields})`);
+  const relationships = (await json(admin, `relationship?person=${uuid}&v=custom:(personA:(uuid,display,gender,birthdateEstimated),` +
+    'personB:(uuid),relationshipType:(uuid,displayAIsToB))')).results;
+  const flags = await admin.get(`${rest}/patientflags/patientflag?patient=${uuid}&v=default`);
+  return {
+    uuid,
+    patient,
+    relationships,
+    flags: flags.ok() ? (await flags.json()).results?.map((flag: any) => flag.display ?? flag.name ?? flag.message) : flags.status(),
+    attribute: (type: string) => {
+      const value = patient.person.attributes.find((item: any) => item.attributeType.uuid === type)?.value;
+      return value?.display ?? value;
+    },
+  };
+}
+
 export const notifications = '.cds--inline-notification, .cds--toast-notification, .cds--actionable-notification';
 export const messages = async (page: Page) =>
   (await page.locator(notifications).filter({ visible: true }).allInnerTexts()).map(clean).filter(Boolean);
+
+/** What the page has just sent to the printer. */
+export async function readPrinted(page: Page) {
+  await expect.poll(() => page.evaluate(() => (window as any).lastPrinted), 'something is printed').toBeTruthy();
+  return clean(await page.evaluate(() => {
+    const text = (window as any).lastPrinted;
+    delete (window as any).lastPrinted;
+    return text;
+  }));
+}
+
+/** Types a date where the day, the month and the year have their own box. A range has two dates: the first is 0. */
+export async function typeDate(page: Page, field: Locator, [day, month, year]: [string, string, string], index = 0) {
+  for (const [type, value] of [['day', day], ['month', month], ['year', year]] as const) {
+    await field.locator(`[role=spinbutton][data-type=${type}]`).nth(index).click();
+    await page.keyboard.type(value, { delay: 40 });
+  }
+  await page.keyboard.press('Tab');
+}
+
+/** A date of these days, as `typeDate` needs it. */
+export function daysAgo(days: number): [string, string, string] {
+  const date = new Date(Date.now() - days * 86_400_000);
+  return [String(date.getDate()).padStart(2, '0'), String(date.getMonth() + 1).padStart(2, '0'), String(date.getFullYear())];
+}
+
+/** The row of a list that has a text, for example a name or a number. ORD-1 is not ORD-10. */
+export const rowWith = (page: Page, text: string) =>
+  page.getByRole('row').filter({ hasText: new RegExp(`${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`) }).first();
+
+/** The cells of a row, each one under the title of its column. */
+export async function readRow(page: Page, text: string) {
+  const row = rowWith(page, text);
+  await row.waitFor({ timeout: 90_000 });
+  const headers = (await page.getByRole('columnheader').allInnerTexts()).map(clean);
+  const cells = (await row.getByRole('cell').allInnerTexts()).map(clean);
+  return Object.fromEntries(headers.map((header, index) => [header || index, cells[index]]));
+}
+
+/** Waits until the page has asked for everything it needs. */
+export async function settle(page: Page) {
+  await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => undefined);
+  await page.waitForTimeout(1500);
+}
+
+/** The dialog that is open. */
+export const dialog = (page: Page) => page.locator('.cds--modal-container').filter({ visible: true });
 
 /** What leaves the screen, has no name, is cut or is hard to press at the current width. */
 export async function inspectLayout(page: Page, rootSelector = 'main') {
@@ -167,6 +253,10 @@ export function staffSuite(name: string, output: string) {
     const session = await context.request.get(`${rest}/session`, { headers: { Authorization: `Basic ${basic}` } });
     expect((await session.json()).authenticated, `${profile} must be able to open a session`).toBeTruthy();
     await json(context.request, 'session', { sessionLocation: state.location, locale: 'es' });
+    // Nobody can see the window for printing: what goes to paper is kept instead.
+    await context.addInitScript(() => {
+      window.print = () => { (window.top as any).lastPrinted = document.body.innerText; };
+    });
     const page = await context.newPage();
     page.setDefaultTimeout(45_000);
     // A suite that answers for another server blocks the service worker, and the app says so over the page.
