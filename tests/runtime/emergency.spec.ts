@@ -149,7 +149,7 @@ test('emergency registers a patient nobody can identify with the mother', async 
     await checkLayout(page, 'arrival-priority', 'body');
     await sendToQueue(page, 'urgency');
     report.confirmation = await readConfirmation(page, 'arrival-unidentified', 'urgency');
-    const number = /Historia Clínica (\w+)/.exec(report.confirmation as string)?.[1] ?? '';
+    const number = /Historia Clínica\W+(\w+)/.exec(report.confirmation as string)?.[1] ?? '';
     report.number = number;
     report.row = await readRow(page, number);
     expect.soft(JSON.stringify(report.row)).toContain('Espera triaje');
@@ -186,7 +186,7 @@ test('emergency registers someone who arrived alone and needs attention now', as
     await page.getByRole('button', { name: 'Registrar ingreso', exact: true }).waitFor({ timeout: 60_000 });
     await sendToQueue(page, 'emergency');
     report.confirmation = await readConfirmation(page, 'arrival-alone', 'emergency');
-    const number = /Historia Clínica (\w+)/.exec(report.confirmation as string)?.[1] ?? '';
+    const number = /Historia Clínica\W+(\w+)/.exec(report.confirmation as string)?.[1] ?? '';
     report.number = number;
     report.row = await readRow(page, number);
     expect.soft(JSON.stringify(report.row)).toContain('En atención');
@@ -532,9 +532,9 @@ test('the list has everybody and each patient can be found and moved', async ({ 
     await shot(page, 'list-intake');
     await openList(page);
 
-    await page.getByRole('searchbox', { name: 'Buscar en esta lista' }).fill('noralia');
+    await page.getByRole('searchbox', { name: 'Buscar en la cola' }).fill('noralia');
     await expect.soft(patients).toHaveCount(1);
-    await page.getByRole('searchbox', { name: 'Buscar en esta lista' }).fill('nadie se llama asi');
+    await page.getByRole('searchbox', { name: 'Buscar en la cola' }).fill('nadie se llama asi');
     await expect.soft(page.getByText('Ningún paciente coincide con la búsqueda o los filtros.')).toBeVisible();
     await page.getByRole('button', { name: 'Limpiar filtros' }).click();
     await expect.soft(patients).toHaveCount(expected);
