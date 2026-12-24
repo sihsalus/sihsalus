@@ -630,7 +630,7 @@ test('System tour', async ({ page, context }) => {
         entry.url = new URL(page.url()).pathname.replace(patientUuid, ':patient');
         entry.layout = await inspectLayout(page, 'body');
         entry.text = (await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 2500);
-        await page.screenshot({ path: path.join(folder, `${name}-${device}.png`), fullPage: true });
+        await page.screenshot({ animations: 'disabled', path: path.join(folder, `${name}-${device}.png`), fullPage: true });
       } catch (error) {
         entry.failed = String(error).slice(0, 300);
       }
