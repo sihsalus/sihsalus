@@ -201,7 +201,7 @@ export function staffSuite(name: string, output: string) {
   const save = (file: string, value: unknown) =>
     fs.writeFileSync(path.join(output, `${file}.json`), JSON.stringify(value, null, 2));
   const shot = (page: Page, file: string, fullPage = false) =>
-    page.screenshot({ path: path.join(output, `${file}.png`), fullPage });
+    page.screenshot({ animations: 'disabled', path: path.join(output, `${file}.png`), fullPage });
 
   /** Leaves an administrator session open in `api` and one account for each profile, with the roles of the content package. */
   async function prepareStaff(api: APIRequestContext, profiles: Record<string, string[]>, proposed: Record<string, string[]> = {}) {

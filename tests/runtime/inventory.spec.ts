@@ -84,8 +84,10 @@ async function choose(page: Page, field: string, option: RegExp, typed = '') {
 const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });
 /** What the first column with a name says in every row in sight. */
 const namesOf = async (page: Page, name: string, column = 0) =>
-  (await table(page, name).locator('tbody > tr').filter({ visible: true }).all())
-    .reduce<Promise<string[]>>(async (names, row) => [...(await names), clean(await row.getByRole('cell').nth(column).innerText())], Promise.resolve([]));
+  // All the rows at once: they may change while they are read.
+  (await table(page, name).locator('tbody > tr').filter({ visible: true }).evaluateAll(
+    (rows, position) => rows.map(row => (row.querySelectorAll('td')[position] as HTMLElement | undefined)?.innerText ?? ''), column,
+  )).map(clean);
 const openPage = async (page: Page, address: string, title: string) => {
   await page.goto(`${app}/${address}`);
   await page.getByRole('heading', { name: title, exact: true }).first().waitFor({ timeout: 90_000 });
@@ -264,7 +266,7 @@ test('the summary says what expires, what ran out, what waits and what was dispo
     expect(cards.expiring, 'a batch that lasts for years').not.toContain('SIN-900');
     expect(cards.expiring).toMatch(dayOf(batches.soon.expiration));
     expect(cards.expiring, 'where it is').toContain('Almacén principal');
-    expect(cards.expiring, 'how much there is').toMatch(/\b(12|120)\b/);
+    expect(cards.expiring, 'how much there is').toMatch(/(?<!\d)(12|120)(?!\d)/);
     // Only two of the items have ever come in.
     expect(cards.outOfStock).toMatch(new RegExp(`^Agotados ${items.length - 2}\\b`));
     expect(cards.pending).toMatch(/^Operaciones pendientes 11\b/);
@@ -483,7 +485,7 @@ test('the technician sends a receipt, the manager returns it with a reason and t
     report.messages = await messages(page);
     expect((await readOperation(api, operation)).status).toBe('COMPLETED');
     await page.goto(app);
-    await expect(page.getByRole('region', { name: 'Agotados' })).toContainText(/Agotados \d/, { timeout: 90_000 });
+    await expect(page.getByRole('region', { name: 'Agotados' })).toContainText(/Agotados\s*\d/, { timeout: 90_000 });
     report.outOfStock = clean(await page.getByRole('region', { name: 'Agotados' }).innerText());
     expect(report.outOfStock, 'the item that has just come in').not.toContain(stock.items[2].name);
   });
