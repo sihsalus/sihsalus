@@ -108,7 +108,7 @@ SQL
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
-INVENTORY_MODULE_COMMIT=41deddcacfd43d07810adebd14e3e8a82cb4148d
+INVENTORY_MODULE_COMMIT=6efee22271f21d675187ca05d82a3cfbfd582d46
 INVENTORY_MODULE_FILE=stockmanagement-3.1.1.omod
 build_inventory_module() {
   local source="$STATE/inventory-module" target="$ROOT/tests/runtime/.modules"

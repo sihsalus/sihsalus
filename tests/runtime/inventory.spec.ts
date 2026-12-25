@@ -2,11 +2,13 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from '@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { clean, dialog, hoursAgo, json, messages, readPrinted, rest, rowWith, settle, spa, staffSuite, typeDate, type Entry } from './staff';
+import {
+  clean, createPatient, dialog, hoursAgo, json, messages, readPrinted, rest, rowWith, settle, spa, staffSuite, typeDate, type Entry,
+} from './staff';
 
 // The inventory as the staff of a pharmacy: what they see, what they register and who approves it.
 // Everybody and every batch is invented and the environment is destroyed afterwards.
-const { asStaff, checkLayout, prepareStaff, save, shot } = staffSuite('inventario', process.env.INVENTORY_OUTPUT!);
+const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('inventario', process.env.INVENTORY_OUTPUT!);
 const stockPath = path.join(process.env.SMOKE_STATE!, 'inventario-stock.json');
 const app = `${spa}/stock-management`;
 /** The people of the hospital live in the days of Peru, while the server works in the ones of Greenwich. */
@@ -155,6 +157,27 @@ async function openItem(page: Page, name: string) {
 const unitsOf = async (api: APIRequestContext, itemUuid: string): Promise<Array<{ factor: number; uuid: string }>> =>
   (await json(api, `stockmanagement/stockitempackaginguom?stockItemUuid=${itemUuid}&v=default`)).results
     .map(({ factor, uuid }: Entry) => ({ factor: Number(factor), uuid }));
+
+/** A prescription of the first item, written where the report looks for it and not dispensed yet. */
+async function prescribe(admin: APIRequestContext, { items, places }: Stock) {
+  const { location, users } = readState();
+  const patient = await createPatient(admin, location, { birthdate: '1984-03-02', gender: 'F' }, { familyName: 'Sintetica', givenName: 'Receta' });
+  const { uuid: encounter } = await json(admin, 'encounter', {
+    encounterDatetime: hoursAgo(1), encounterType: '39da3525-afe4-45ff-8977-c53b7b359158', location: places.store.uuid, patient,
+    encounterProviders: [{ encounterRole: 'a0b03050-c99b-11e0-9572-0800200c9a66', provider: users.jefe.provider }],
+  });
+  const { drugUuid } = await json(admin, `stockmanagement/stockitem/${items[0].uuid}?v=default`);
+  const drug = await json(admin, `drug/${drugUuid}?v=custom:(uuid,display,concept:(uuid))`);
+  const units = await json(admin, 'orderentryconfig');
+  const { orderNumber } = await json(admin, 'order', {
+    action: 'NEW', asNeeded: false, careSetting: '6f0c9a92-6f24-11e3-af88-005056821db0', concept: drug.concept.uuid, dateActivated: hoursAgo(1),
+    dose: 1, doseUnits: oneOf(units.drugDosingUnits, /tableta/i), dosingInstructions: 'Con agua',
+    dosingType: 'org.openmrs.SimpleDosingInstructions', drug: drug.uuid, duration: 7, durationUnits: oneOf(units.durationUnits, /d[ií]a/i),
+    encounter, frequency: '136ebdb7-e989-47cf-8ec6-4e8b2ffe0ab5', numRefills: 0, orderer: users.jefe.provider, patient, quantity: 21,
+    quantityUnits: oneOf(units.drugDispensingUnits, /tableta/i), route: oneOf(units.drugRoutes, /oral/i), type: 'drugorder', urgency: 'STAT',
+  });
+  return { drug: drug.display as string, orderNumber: orderNumber as string };
+}
 
 test('prepare the pharmacy @prepare', async ({ browser, context }) => {
   test.setTimeout(600_000);
@@ -869,7 +892,8 @@ test('the operations are found by number, place, type and date on every page', a
 
 test('the reports are requested and downloaded', async ({ browser }) => {
   test.setTimeout(900_000);
-  await asPharmacy(browser, 'reportes', 'report', async ({ page, report }) => {
+  await asPharmacy(browser, 'reportes', 'report', async ({ admin, page, report }) => {
+    const prescription = report.prescription = await prescribe(admin, readStock());
     await openPage(page, 'reports', pages.reports);
     /** Asks for a report, waits until the server has made it and gives back what it says. */
     const ask = async (name: string, answer: (form: Locator) => Promise<unknown> = async () => undefined) => {
@@ -903,8 +927,13 @@ test('the reports are requested and downloaded', async ({ browser }) => {
     const expiring = await ask('Vencimientos');
     expect(expiring).toContain('SIN-020');
     expect(expiring).not.toContain('SIN-900');
-    // It always failed, because one of its answers was missing.
-    await ask('Recetas atendidas y pendientes');
+    // It always failed: one of its answers was missing, and the server looked for concepts that the content does not have.
+    const prescriptions = await ask('Recetas atendidas y pendientes');
+    const prescribed = prescriptions.split(/\r?\n/).find(line => line.includes(prescription.orderNumber));
+    report.prescribed = prescribed;
+    expect(prescribed, 'the prescription that waits').toBeTruthy();
+    expect(prescribed).toContain(prescription.drug);
+    expect(prescribed, 'whoever prescribed it, and not somebody else').toContain('jefe Perfil');
     await checkLayout(page, 'reports');
   });
 });
