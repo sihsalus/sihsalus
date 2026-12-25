@@ -182,7 +182,16 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
   STAGE=inventory
   echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
   SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
-    timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/inventory.log" 2>&1 || photos_exit=$?
+    timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @prepare >"$STATE/inventory-prepare.log" 2>&1 || photos_exit=$?
+  # OpenMRS does not receive a batch that has expired, so one of them expires here while it is in the store.
+  # shellcheck disable=SC2016
+  "${COMPOSE[@]}" exec -T db sh -c \
+    'MYSQL_PWD="$MYSQL_PASSWORD" mariadb --user="$MYSQL_USER" --database=openmrs' \
+    2>>"$STATE/database-check.log" <<'SQL' || photos_exit=$?
+UPDATE stockmgmt_stock_batch SET expiration = UTC_DATE() - INTERVAL 5 DAY WHERE batch_no = 'SIN-VENCE';
+SQL
+  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
+    timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
   (( photos_exit == 0 ))
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then

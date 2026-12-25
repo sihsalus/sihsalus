@@ -1,19 +1,26 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { clean, daysAgo, dialog, hoursAgo, json, messages, rowWith, settle, spa, staffSuite, typeDate, type Entry } from './staff';
+import { clean, dialog, hoursAgo, json, messages, readPrinted, rowWith, settle, spa, staffSuite, typeDate, type Entry } from './staff';
 
 // The inventory as the staff of a pharmacy: what they see, what they register and who approves it.
 // Everybody and every batch is invented and the environment is destroyed afterwards.
 const { asStaff, checkLayout, prepareStaff, save, shot } = staffSuite('inventario', process.env.INVENTORY_OUTPUT!);
 const stockPath = path.join(process.env.SMOKE_STATE!, 'inventario-stock.json');
 const app = `${spa}/stock-management`;
+/** The people of the hospital live in the days of Peru, while the server works in the ones of Greenwich. */
+const asPharmacy: typeof asStaff = (browser, profile, file, flow) =>
+  asStaff(browser, profile, file, flow, { timezoneId: 'America/Lima' });
+const pages = {
+  items: 'Artículos de inventario', operations: 'Operaciones de inventario', reports: 'Reportes',
+  scopes: 'Ámbitos de rol de usuario', sources: 'Fuentes',
+};
 
 interface Reference { uuid: string; name: string }
 interface Batch { batchNo: string; expiration: string; item: Reference; quantity: number; uuid: string }
 interface Stock {
-  batches: Record<'soon' | 'later' | 'far', Batch>;
+  batches: Record<'expired' | 'far' | 'later' | 'quiet' | 'soon', Batch>;
   items: Array<Reference & { unit: string }>;
   operationTypes: Record<string, string>;
   parties: Record<'pharmacy' | 'source' | 'store', string>;
@@ -34,6 +41,11 @@ const drugs = [
   'METRONIDAZOL', 'OMEPRAZOL', 'PARACETAMOL',
 ];
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().replace('Z', '+0000');
+/** A day of the calendar of Peru, as `typeDate` needs it and as the server writes it. */
+const dayInPeru = (days: number) => {
+  const date = new Date(Date.now() + (days * 24 - 5) * 3_600_000).toISOString().slice(0, 10);
+  return { date, typed: date.split('-').reverse() as [string, string, string] };
+};
 /** A day as the pages write it: "23 dic 2026". */
 const dayOf = (date: string) =>
   new RegExp(`${new Date(date).getUTCDate()}[ -].{3,6}[ -]${new Date(date).getUTCFullYear()}`);
@@ -68,17 +80,42 @@ const giveScope = (admin: APIRequestContext, { operationTypes, places, users }: 
 const scopesOf = async (admin: APIRequestContext, userUuid: string) =>
   (await json(admin, 'stockmanagement/userrolescope?v=default&limit=50')).results.filter((scope: any) => scope.userUuid === userUuid);
 
-/** Chooses an option of a field that is filtered while typing, and says how many options it offered. */
-async function choose(page: Page, field: string, option: RegExp, typed = '') {
-  await page.locator(field).click();
-  if (typed) await page.locator(field).pressSequentially(typed, { delay: 30 });
+/** The form that is open beside its list. */
+const openForm = (page: Page) => page.locator('form').filter({ visible: true }).last();
+const field = (form: Locator, label: string) => form.getByRole('textbox', { name: label, exact: true });
+const list = (form: Locator, label: string) => form.getByRole('combobox', { name: label, exact: true });
+/** Boxes and circles are pressed on their text. */
+const tick = (form: Locator, text: string) => form.locator('label').filter({ hasText: text }).last().click();
+const chosenIn = async (options: Locator) =>
+  clean(await options.evaluate((element: HTMLSelectElement) => element.selectedOptions[0]?.text ?? ''));
+
+/** Chooses the first option like that of a list, and says how many options it offers. */
+async function pick(options: Locator, wanted: RegExp) {
+  const read = async () => (await options.locator('option').allInnerTexts()).map(clean);
+  await expect.poll(async () => (await read()).some(text => wanted.test(text)), `an option like ${wanted}`).toBeTruthy();
+  const offered = await read();
+  const chosen = offered.find(text => wanted.test(text))!;
+  await options.selectOption({ index: offered.indexOf(chosen) });
+  return { chosen, offered: offered.length };
+}
+
+/** Chooses in a field that asks the server while somebody types, and says how many options it offered. */
+async function find(page: Page, picker: Locator, typed: string) {
+  await picker.click();
+  await picker.pressSequentially(typed, { delay: 30 });
   const options = page.getByRole('option').filter({ visible: true });
-  const wanted = options.filter({ hasText: option }).first();
+  const wanted = options.filter({ hasText: new RegExp(typed, 'i') }).first();
   await wanted.waitFor({ timeout: 20_000 });
   const offered = await options.count();
   const chosen = clean(await wanted.innerText());
   await wanted.click();
   return { chosen, offered };
+}
+
+/** Waits for the notice that says that something was done. */
+async function readDone(page: Page, title: string) {
+  await expect.poll(async () => (await messages(page)).join(' · '), { message: title, timeout: 60_000 }).toContain(title);
+  return messages(page);
 }
 
 const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });
@@ -94,7 +131,23 @@ const openPage = async (page: Page, address: string, title: string) => {
   await settle(page);
 };
 
-test('prepare the pharmacy', async ({ browser, context }) => {
+const findInList = async (page: Page, title: string, search: string, text: string, column = 0) => {
+  await page.getByRole('searchbox', { name: search }).fill(text);
+  await expect.poll(async () => (await namesOf(page, title, column)).length, { timeout: 30_000 }).toBe(1);
+};
+/** Opens the panel of an item, where whoever cannot change it also sees its stock. */
+async function openItem(page: Page, name: string) {
+  await openPage(page, 'items', pages.items);
+  await findInList(page, pages.items, 'Buscar artículos de inventario', name.split(' ')[2]);
+  await table(page, pages.items).getByRole('button', { name }).click();
+  await page.getByRole('tab', { name: 'Existencias' }).waitFor({ timeout: 60_000 });
+  await settle(page);
+}
+const unitsOf = async (api: APIRequestContext, itemUuid: string): Promise<Array<{ factor: number; uuid: string }>> =>
+  (await json(api, `stockmanagement/stockitempackaginguom?stockItemUuid=${itemUuid}&v=default`)).results
+    .map(({ factor, uuid }: Entry) => ({ factor: Number(factor), uuid }));
+
+test('prepare the pharmacy @prepare', async ({ browser, context }) => {
   test.setTimeout(600_000);
   const admin = context.request;
   await prepareStaff(admin, {
@@ -127,13 +180,13 @@ test('prepare the pharmacy', async ({ browser, context }) => {
   const sourceTypes = await membersOf(admin, catalogs.sourceTypes);
   save('catalogs', { dispensingUnits, operationTypes, packagingUnits, places, reasons, sourceTypes });
 
-  await asStaff(browser, 'jefe', 'stock', async ({ api, report }) => {
+  await asPharmacy(browser, 'jefe', 'stock', async ({ api, report }) => {
     const items: Stock['items'] = [];
     for (const search of drugs) {
       const [drug] = (await json(admin, `drug?q=${encodeURIComponent(search)}&v=custom:(uuid,display)&limit=1`)).results;
       if (!drug) continue;
       const { uuid } = await json(api, 'stockmanagement/stockitem', {
-        dispensingUnitUuid: oneOf(dispensingUnits, /tableta|frasco/i), drugUuid: drug.uuid, expiryNotice: 90, hasExpiration: true,
+        dispensingUnitUuid: oneOf(dispensingUnits, /tableta|frasco/i), drugUuid: drug.uuid, expiryNotice: 120, hasExpiration: true,
       });
       const unit = await json(api, 'stockmanagement/stockitempackaginguom', {
         factor: 10, packagingUomUuid: oneOf(packagingUnits, /caja/i), stockItemUuid: uuid,
@@ -144,7 +197,7 @@ test('prepare the pharmacy', async ({ browser, context }) => {
     expect(items.length, 'drugs for two pages').toBeGreaterThan(10);
 
     const source = await json(api, 'stockmanagement/stocksource', {
-      acronym: 'ALM', name: 'Almacén Sintético', sourceType: oneOf(sourceTypes, /compra/i),
+      acronym: 'ALM', name: 'Almacén Sintético', sourceType: oneOf(sourceTypes, /proveedor/i),
     });
     const everyParty = (await json(api, 'stockmanagement/party?v=default')).results as Array<Record<string, string>>;
     const partyOf = (property: string, uuid: string) => {
@@ -158,11 +211,15 @@ test('prepare the pharmacy', async ({ browser, context }) => {
       store: partyOf('locationUuid', places.store.uuid),
     };
 
-    // A receipt that is already in the store: a batch that expires soon, another within six months and one that does not.
+    // A receipt that is already in the store. Nobody can receive a batch that has expired, so run.sh makes one of them
+    // expire later. Another expires before six months, but not within the notice of its item.
     const line = (item: Stock['items'][number], batchNo: string, days: number, quantity: number) => ({
       batchNo, expiration: inDays(days), quantity, stockItemPackagingUOMUuid: item.unit, stockItemUuid: item.uuid,
     });
-    const received = [line(items[0], 'SIN-020', 20, 12), line(items[1], 'SIN-100', 100, 5), line(items[1], 'SIN-900', 900, 30)];
+    const received = [
+      line(items[0], 'SIN-020', 20, 12), line(items[1], 'SIN-100', 100, 5), line(items[1], 'SIN-900', 900, 30),
+      line(items[0], 'SIN-150', 150, 4), line(items[0], 'SIN-VENCE', 30, 6),
+    ];
     const stockUsers = { operationTypes, users };
     const receipt = await register(api, stockUsers, 'receipt', {
       destinationUuid: parties.store, remarks: 'Recepción sintética', sourceUuid: parties.source, stockOperationItems: received,
@@ -177,7 +234,8 @@ test('prepare the pharmacy', async ({ browser, context }) => {
       return { batchNo, expiration, item, quantity, uuid: batch.uuid };
     };
     const batches = {
-      far: await batchOf(items[1], received[2]), later: await batchOf(items[1], received[1]), soon: await batchOf(items[0], received[0]),
+      expired: await batchOf(items[0], received[4]), far: await batchOf(items[1], received[2]),
+      later: await batchOf(items[1], received[1]), quiet: await batchOf(items[0], received[3]), soon: await batchOf(items[0], received[0]),
     };
 
     // Three disposals, two of them for the same reason.
@@ -203,54 +261,68 @@ test('prepare the pharmacy', async ({ browser, context }) => {
 
 test('whoever has no place assigned is told why everything is empty', async ({ browser }) => {
   test.setTimeout(240_000);
-  await asStaff(browser, 'tecnico', 'without-places', async ({ page, report }) => {
+  await asPharmacy(browser, 'tecnico', 'without-places', async ({ page, report }) => {
     await page.goto(app);
     await expect(page.getByText('No tiene lugares de inventario asignados')).toBeVisible({ timeout: 90_000 });
     await settle(page);
     report.address = page.url();
     report.summary = clean(await page.locator('main').innerText()).slice(0, 900);
     await checkLayout(page, 'without-places');
-    await openPage(page, 'operations', 'Operaciones de inventario');
+    await openPage(page, 'operations', pages.operations);
     await expect(page.getByText('No tiene lugares de inventario asignados')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Nueva operación' })).toHaveCount(0);
   });
 });
 
-test('the administrator gives a place to the technician', async ({ browser }) => {
-  test.setTimeout(300_000);
+test('the administrator gives a place to the technician for a month, and it works from the first day', async ({ browser }) => {
+  test.setTimeout(420_000);
   const { operationTypes, places, users } = readStock();
-  await asStaff(browser, 'administrador', 'scope', async ({ admin, page, report }) => {
-    await openPage(page, 'user-scopes', 'Ámbitos de rol de usuario');
+  await asPharmacy(browser, 'administrador', 'scope', async ({ admin, page, report }) => {
+    await openPage(page, 'user-scopes', pages.scopes);
     await page.getByRole('button', { name: 'Agregar ámbito' }).click();
-    await page.locator('#userName').waitFor({ timeout: 60_000 });
-    await settle(page);
-    report.person = await choose(page, '#userName', /tecnico/i, 'tecnico');
-    report.roles = (await page.locator('#select-role option').allInnerTexts()).map(clean);
-    await page.locator('#select-role').selectOption('Inventory Clerk');
-    for (const uuid of Object.values(operationTypes)) await page.locator(`label[for="${uuid}"]`).click();
-    for (const { uuid } of Object.values(places)) await page.locator(`label[for="chk-loc-child-${uuid}"]`).click();
-    // Whether the places inside the chosen one can be added too.
-    const inside = page.locator(`#tg-loc-child-${places.store.uuid}`);
-    const readToggle = async () => (await inside.count()) ? inside.getAttribute('aria-checked') : 'no toggle';
-    const before = await readToggle();
-    await page.locator(`label[for="tg-loc-child-${places.store.uuid}"]`).click({ timeout: 5000 }).catch(() => undefined);
-    report.placesInside = { after: await readToggle(), before };
+    const form = openForm(page);
+    await form.getByRole('button', { name: 'Guardar' }).click();
+    await expect(form.getByText('Elija al menos una operación')).toBeVisible();
+    await expect(form.getByText('Elija al menos un lugar')).toBeVisible();
+    report.person = await find(page, list(form, 'Usuario'), 'tecnico');
+    // The person has a single role that can work with the stock, so there is nothing to choose.
+    await expect.poll(() => chosenIn(list(form, 'Rol'))).toBe('Inventory Clerk');
+    report.roles = (await list(form, 'Rol').locator('option').allInnerTexts()).map(clean);
+    await tick(form, 'Todas las operaciones');
+    await tick(form, 'Farmacia principal');
+    await tick(form, 'Almacén principal');
+    await tick(form, 'También los lugares dentro de Almacén principal');
+    await tick(form, 'Entre dos fechas');
+    await typeDate(page, form, dayInPeru(30).typed, 1);
     await checkLayout(page, 'form-scope', 'body');
-    await page.getByRole('button', { name: 'Guardar' }).click();
-    await expect.poll(() => messages(page), { timeout: 30_000 }).not.toEqual([]);
-    report.messages = await messages(page);
+    await form.getByRole('button', { name: 'Guardar' }).click();
+    report.messages = await readDone(page, 'Ámbito guardado');
     await expect(rowWith(page, 'tecnico')).toBeVisible({ timeout: 30_000 });
     report.row = clean(await rowWith(page, 'tecnico').innerText());
-    report.saved = await scopesOf(admin, users.tecnico);
-    expect(report.saved, 'the scope of the technician').toHaveLength(1);
+    const saved = await scopesOf(admin, users.tecnico);
+    report.saved = saved;
+    expect(saved, 'the scope of the technician').toHaveLength(1);
+    const [scope] = saved;
+    expect([scope.permanent, String(scope.activeFrom).slice(0, 10), String(scope.activeTo).slice(0, 10)])
+      .toEqual([false, dayInPeru(0).date, dayInPeru(30).date]);
+    expect(scope.operationTypes).toHaveLength(Object.keys(operationTypes).length);
+    const inside = Object.fromEntries(scope.locations.map(({ enableDescendants, locationUuid }: Entry) => [locationUuid, enableDescendants]));
+    expect(inside).toEqual({ [places.pharmacy.uuid]: false, [places.store.uuid]: true });
     await checkLayout(page, 'scopes');
+  });
+  await asPharmacy(browser, 'tecnico', 'scope-first-day', async ({ api, page, report }) => {
+    report.privileges = (await json(api, 'stockmanagement/session')).privileges.length;
+    expect(report.privileges, 'what can be done on the first day').toBeGreaterThan(0);
+    await openPage(page, 'operations', pages.operations);
+    await expect(page.getByRole('button', { name: 'Nueva operación' })).toBeVisible();
+    await expect(page.getByText('No tiene lugares de inventario asignados')).toHaveCount(0);
   });
 });
 
 test('the summary says what expires, what ran out, what waits and what was disposed of', async ({ browser }) => {
   test.setTimeout(300_000);
   const { batches, items } = readStock();
-  await asStaff(browser, 'jefe', 'summary', async ({ page, report }) => {
+  await asPharmacy(browser, 'jefe', 'summary', async ({ page, report }) => {
     await page.goto(app);
     const card = (title: string | RegExp) => page.getByRole('region', { name: title });
     await expect(card(/^Por vencer/)).toContainText('SIN-020', { timeout: 90_000 });
@@ -264,6 +336,8 @@ test('the summary says what expires, what ran out, what waits and what was dispo
     report.cards = cards;
     expect(cards.expiring).toContain('SIN-100');
     expect(cards.expiring, 'a batch that lasts for years').not.toContain('SIN-900');
+    expect(cards.expiring, 'a batch that its item does not warn about yet').not.toContain('SIN-150');
+    expect(cards.expiring, 'what expired and is still in the store').toMatch(/SIN-VENCE.*Venció el|Venció el.*SIN-VENCE/);
     expect(cards.expiring).toMatch(dayOf(batches.soon.expiration));
     expect(cards.expiring, 'where it is').toContain('Almacén principal');
     expect(cards.expiring, 'how much there is').toMatch(/(?<!\d)(12|120)(?!\d)/);
@@ -278,7 +352,7 @@ test('the summary says what expires, what ran out, what waits and what was dispo
     await checkLayout(page, 'summary-list', '.cds--modal-container');
     await page.keyboard.press('Escape');
     await card('Operaciones pendientes').getByRole('link').click();
-    await page.getByRole('heading', { name: 'Operaciones de inventario' }).waitFor();
+    await page.getByRole('heading', { name: pages.operations }).waitFor();
     report.pendingAddress = page.url();
     expect(await page.getByLabel('Estado', { exact: true }).evaluate((field: HTMLSelectElement) => field.selectedOptions[0].text)).toBe('Operaciones pendientes');
   });
@@ -287,8 +361,8 @@ test('the summary says what expires, what ran out, what waits and what was dispo
 test('the items have a second page that stays, and are found by any part of their name', async ({ browser }) => {
   test.setTimeout(300_000);
   const { items } = readStock();
-  await asStaff(browser, 'jefe', 'items', async ({ page, report }) => {
-    const title = 'Artículos de inventario';
+  await asPharmacy(browser, 'jefe', 'items', async ({ page, report }) => {
+    const title = pages.items;
     await openPage(page, 'items', title);
     const first = await namesOf(page, title);
     await page.getByRole('button', { name: /página siguiente|next page/i }).click();
@@ -312,51 +386,138 @@ test('the items have a second page that stays, and are found by any part of thei
   });
 });
 
-test('a new item is registered with its units', async ({ browser }) => {
-  test.setTimeout(300_000);
-  await asStaff(browser, 'jefe', 'item-form', async ({ admin, page, report }) => {
-    await openPage(page, 'items', 'Artículos de inventario');
+test('a new item is registered with its packages, its price, its minimum and the code of its supplier', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asPharmacy(browser, 'jefe', 'item-form', async ({ admin, api, page, report }) => {
+    await openPage(page, 'items', pages.items);
     await page.getByRole('button', { name: 'Agregar artículo' }).click();
-    await page.getByText('Farmacéuticos', { exact: true }).first().click();
-    report.drug = await choose(page, '#drugUuid', /CIPROFLOXACINO/i, 'CIPROFLOXACINO');
-    report.dispensingUnit = await choose(page, '#dispensingUnitUuid', /./);
-    await page.getByText(/^(Sí|Yes)$/).first().click();
-    await page.locator('#expiryNotice').fill('90');
+    const form = openForm(page);
+    report.drug = await find(page, list(form, 'Producto'), 'CIPROFLOXACINO');
+    await settle(page);
+    const unitList = list(form, 'Unidad de dispensación');
+    report.proposedUnit = await unitList.inputValue() ? await chosenIn(unitList) : 'none';
+    if (report.proposedUnit === 'none') report.dispensingUnit = await pick(unitList, /tableta|unidad/i);
+    const unit = await chosenIn(unitList);
+    await field(form, 'Días de aviso antes de vencer (opcional)').fill('90');
+    await form.getByRole('button', { name: 'Agregar empaque' }).click();
+    report.packages = await pick(list(form, 'Empaque'), /^Caja$/);
+    await field(form, `Cuánto trae (${unit})`).fill('100');
+    await pick(list(form, 'Empaque habitual (opcional)'), /^Caja × 100$/);
+    await field(form, 'Precio de compra (opcional)').fill('35,5');
+    await pick(list(form, 'Unidad del precio'), /^Caja × 100$/);
+    await field(form, 'Nivel de reabastecimiento (opcional)').fill('500');
+    await list(form, 'Unidad del nivel').selectOption({ label: unit });
+    await form.getByRole('button', { name: 'Agregar mínimo' }).click();
+    report.places = await pick(list(form, 'Lugar'), /Almacén principal/);
+    await field(form, 'Mínimo').fill('2');
+    await pick(list(form, 'Unidad'), /^Caja × 100$/);
+    await form.getByRole('button', { name: 'Agregar código' }).click();
+    await pick(list(form, 'Proveedor'), /Almacén Sintético/);
+    await field(form, 'Código').fill('04523');
     await checkLayout(page, 'form-item', 'body');
-    await page.locator('button[name=save]').click();
-    await expect.poll(() => messages(page), { timeout: 30_000 }).not.toEqual([]);
-    report.messages = await messages(page);
-    await settle(page);
+    await form.getByRole('button', { name: 'Guardar' }).click();
+    report.messages = await readDone(page, 'Artículo guardado');
+
     const [item] = (await json(admin, 'stockmanagement/stockitem?q=ciprofloxacino&v=full')).results;
-    report.saved = item;
     expect(item, 'the item on the server').toBeTruthy();
-    // The form opens again to add the units in which the item comes.
-    await shot(page, 'form-item-units');
-    report.afterSaving = clean(await page.locator('body').innerText()).slice(0, 1500);
-    report.packagingUnit = await choose(page, 'input[id^="packagingUomUuid-"]', /caja/i).catch(error => String(error).slice(0, 300));
-    await page.locator('#new-package-unit').fill('100').catch(error => { report.packSize = String(error).slice(0, 300); });
-    await checkLayout(page, 'form-item-units', 'body');
-    await page.locator('button[name=save]').filter({ visible: true }).first().click();
-    await settle(page);
-    report.unitMessages = await messages(page);
-    report.units = (await json(admin, `stockmanagement/stockitempackaginguom?stockItemUuid=${item.uuid}&v=default`)).results;
-    expect((report.units as Entry[]).map(({ factor }) => Number(factor)), 'a box of 100').toContain(100);
+    const units = await unitsOf(api, item.uuid);
+    const sizeOf = (uuid: string) => units.find(candidate => candidate.uuid === uuid)?.factor;
+    const [rules, codes] = await Promise.all(['stockrule', 'stockitemreference'].map(async resource =>
+      (await json(api, `stockmanagement/${resource}?stockItemUuid=${item.uuid}&v=default`)).results as Entry[]));
+    report.saved = { codes, item, rules, units };
+    expect(units.map(({ factor }) => factor).sort((one, other) => one - other), 'the single unit and the box').toEqual([1, 100]);
+    expect({
+      handedOver: sizeOf(item.dispensingUnitPackagingUoMUuid), level: [item.reorderLevel, sizeOf(item.reorderLevelUoMUuid)],
+      notice: item.expiryNotice, price: [item.purchasePrice, sizeOf(item.purchasePriceUoMUuid)], usual: sizeOf(item.defaultStockOperationsUoMUuid),
+    }).toEqual({ handedOver: 1, level: [500, 1], notice: 90, price: [35.5, 100], usual: 100 });
+    expect(rules.map(({ enabled, quantity, stockItemPackagingUOMUuid }) => [enabled, quantity, sizeOf(String(stockItemPackagingUOMUuid))]))
+      .toEqual([[true, 2, 100]]);
+    expect(codes.map(({ referenceCode }) => referenceCode)).toEqual(['04523']);
+
+    // The same product cannot be registered twice.
+    await page.getByRole('button', { name: 'Agregar artículo' }).click();
+    await find(page, list(openForm(page), 'Producto'), 'CIPROFLOXACINO');
+    await expect(page.getByText('Ya está en el inventario. Ábralo desde la lista para cambiarlo.')).toBeVisible();
+    await shot(page, 'form-item-repeated');
+  });
+});
+
+test('an item that only had boxes gets its single unit, and shows its stock, its movements and its card', async ({ browser }) => {
+  test.setTimeout(480_000);
+  const { items } = readStock();
+  await asPharmacy(browser, 'jefe', 'item-saved', async ({ api, page, report }) => {
+    await openItem(page, items[0].name);
+    const form = openForm(page);
+    await field(form, 'Nombre común (opcional)').fill('Antiparasitario sintético');
+    await checkLayout(page, 'form-item-saved', 'body');
+    await form.getByRole('button', { name: 'Guardar' }).click();
+    await readDone(page, 'Artículo guardado');
+    const units = await unitsOf(api, items[0].uuid);
+    const item = await json(api, `stockmanagement/stockitem/${items[0].uuid}?v=full`);
+    report.saved = { item, units };
+    expect(units.map(({ factor }) => factor).sort((one, other) => one - other)).toEqual([1, 10]);
+    expect([item.commonName, units.find(({ uuid }) => uuid === item.dispensingUnitPackagingUoMUuid)?.factor])
+      .toEqual(['Antiparasitario sintético', 1]);
+
+    await openItem(page, items[0].name);
+    await page.getByRole('tab', { name: 'Existencias' }).click();
+    await expect(table(page, 'Existencias')).toContainText('SIN-VENCE', { timeout: 60_000 });
+    report.stock = clean(await page.getByRole('tabpanel').filter({ visible: true }).innerText());
+    expect(report.stock).toMatch(/Disponible: 160 .*Vencido: 60 /);
+    expect(clean(await rowWith(page, 'SIN-VENCE').innerText())).toMatch(/6 Caja.*Vencido/);
+    expect(clean(await rowWith(page, 'SIN-020').innerText())).toMatch(/12 Caja.*120 /);
+    await checkLayout(page, 'item-stock', 'body');
+  });
+
+  await asPharmacy(browser, 'jefe', 'item-movements', async ({ page, report }) => {
+    await openItem(page, items[1].name);
+    await page.getByRole('tab', { name: 'Movimientos' }).click();
+    await expect(table(page, 'Movimientos')).toContainText('Descarte', { timeout: 60_000 });
+    report.movements = clean(await table(page, 'Movimientos').innerText());
+    expect(report.movements).toMatch(/Recepción/);
+    expect(report.movements).toMatch(/-1 Caja/);
+    expect(report.movements).toMatch(/\+30 Caja/);
+    await checkLayout(page, 'item-movements', 'body');
+    await page.getByRole('button', { name: 'Kárdex' }).click();
+    await expect(dialog(page)).toContainText('Saldo final', { timeout: 60_000 });
+    if (await list(dialog(page), 'Lugar').count()) await pick(list(dialog(page), 'Lugar'), /Almacén principal/);
+    await expect(dialog(page).getByRole('button', { name: 'Imprimir' })).toBeEnabled({ timeout: 60_000 });
+    const card = clean(await dialog(page).getByRole('table').innerText());
+    report.card = card;
+    // 5 and 30 boxes of 10 came in, and three boxes were disposed of.
+    expect(card).toMatch(/Saldo inicial 0 .*Saldo final 320$/);
+    await checkLayout(page, 'item-card', '.cds--modal-container');
+    await dialog(page).getByRole('button', { name: 'Imprimir' }).click();
+    const printed = await readPrinted(page);
+    report.printed = printed;
+    expect(printed).toContain(items[1].name);
+    expect(printed).toMatch(/Saldo final 320/);
+    expect(printed, 'only the card').not.toContain('Imprimir');
+  });
+
+  await asPharmacy(browser, 'tecnico', 'item-read-only', async ({ page, report }) => {
+    await openItem(page, items[1].name);
+    report.tabs = (await page.getByRole('tab').filter({ visible: true }).allInnerTexts()).map(clean);
+    expect(report.tabs).toEqual(['Existencias', 'Movimientos']);
+    await expect(table(page, 'Existencias')).toContainText('SIN-900', { timeout: 60_000 });
+    await expect(page.getByRole('button', { name: 'Guardar' })).toHaveCount(0);
+    await shot(page, 'item-read-only');
   });
 });
 
 test('a new source is registered', async ({ browser }) => {
   test.setTimeout(240_000);
-  await asStaff(browser, 'jefe', 'source', async ({ admin, page, report }) => {
-    await openPage(page, 'sources', 'Fuentes');
-    await page.getByRole('button', { name: /fuente/i }).first().click();
-    await page.locator('#fullname').fill('Droguería Sintética');
-    await page.locator('#acronym').fill('DRO');
-    report.types = (await page.locator('#sourceType option').allInnerTexts()).map(clean);
-    await page.locator('#sourceType').selectOption({ index: 1 });
+  await asPharmacy(browser, 'jefe', 'source', async ({ admin, page, report }) => {
+    await openPage(page, 'sources', pages.sources);
+    await page.getByRole('button', { name: 'Agregar nueva fuente' }).click();
+    const form = openForm(page);
+    await field(form, 'Nombre completo').fill('Droguería Sintética');
+    await field(form, 'Acrónimo o código (opcional)').fill('DRO');
+    report.types = await pick(list(form, 'Tipo de fuente'), /Donación/);
     await checkLayout(page, 'form-source', 'body');
-    await page.getByRole('button', { name: 'Guardar' }).click();
-    await expect(rowWith(page, 'Droguería Sintética')).toBeVisible({ timeout: 30_000 });
-    report.messages = await messages(page);
+    await form.getByRole('button', { name: 'Guardar' }).click();
+    report.messages = await readDone(page, 'Fuente guardada');
+    await expect(rowWith(page, 'Droguería Sintética')).toContainText('Donación', { timeout: 30_000 });
     report.saved = (await json(admin, 'stockmanagement/stocksource?v=default')).results;
     await page.getByRole('searchbox', { name: 'Buscar fuentes' }).fill('drogueria');
     await expect(rowWith(page, 'Droguería Sintética')).toBeVisible();
@@ -365,40 +526,24 @@ test('a new source is registered', async ({ browser }) => {
   });
 });
 
-/** Fills a receipt in the form and leaves it in its last step. */
-async function fillReceipt(page: Page, report: Entry, item: string, batchNo: string) {
+/** Opens the form of a new operation. */
+async function startOperation(page: Page, type: string) {
   await page.getByRole('button', { name: 'Nueva operación' }).click();
-  report.types = (await page.getByRole('menuitem').allInnerTexts()).map(clean);
-  await page.getByRole('menuitem', { name: 'Recepción' }).click();
-  await page.locator('#sourceUuid').waitFor({ timeout: 60_000 });
+  const types = (await page.getByRole('menuitem').allInnerTexts()).map(clean);
+  await page.getByRole('menuitem', { name: type }).click();
+  const form = openForm(page);
+  await form.getByRole('searchbox').waitFor({ timeout: 60_000 });
   await settle(page);
-  report.sources = await choose(page, '#sourceUuid', /Almacén Sintético/);
-  report.destination = await page.locator('#destinationUuid').inputValue();
-  if (!report.destination) report.destinations = await choose(page, '#destinationUuid', /Almacén principal/);
-  report.responsible = await page.locator('#responsiblePersonUuid').inputValue().catch(() => 'no field');
-  await checkLayout(page, 'form-receipt-details', 'body');
-  await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
-  await page.locator('#search-stock-operation-item').fill(item.split(' ')[0]);
-  const found = page.locator('.cds--tile--clickable').filter({ visible: true });
-  await found.first().waitFor({ timeout: 30_000 });
-  report.itemsFound = (await found.allInnerTexts()).map(clean);
-  await checkLayout(page, 'form-receipt-search', 'body');
-  await found.first().click();
-  await page.locator('#batchNumber').fill(batchNo);
-  const expiration = new Date(Date.now() + 200 * 86_400_000);
-  await page.locator('#expiration-input').fill(
-    [String(expiration.getUTCDate()).padStart(2, '0'), String(expiration.getUTCMonth() + 1).padStart(2, '0'), expiration.getUTCFullYear()].join('/'),
-  );
-  await page.keyboard.press('Tab');
-  await page.locator('#qty').fill('8');
-  report.units = await choose(page, '#stockItemPackagingUOMUuid', /caja/i);
-  await checkLayout(page, 'form-receipt-item', 'body');
-  await page.getByRole('button', { name: 'Guardar' }).filter({ visible: true }).last().click();
-  await expect(page.getByText(batchNo).first()).toBeVisible({ timeout: 20_000 });
-  await checkLayout(page, 'form-receipt-items', 'body');
-  await page.getByRole('button', { name: 'Siguiente', exact: true }).click();
-  await page.locator('label[for="rbgApprovelRequired-true"]').click();
-  await checkLayout(page, 'form-receipt-send', 'body');
+  return { form, types };
+}
+
+/** Adds an item to the operation, and gives back the group with its fields. */
+async function addItem(form: Locator, name: string) {
+  await form.getByRole('searchbox').fill(name.split(' ')[2]);
+  await form.getByRole('list', { name: 'Artículos encontrados' }).getByRole('button', { name }).click();
+  const line = form.getByRole('group', { name });
+  await line.waitFor();
+  return line;
 }
 
 test('the technician sends a receipt, the manager returns it with a reason and then approves it', async ({ browser }) => {
@@ -406,19 +551,30 @@ test('the technician sends a receipt, the manager returns it with a reason and t
   const stock = readStock();
   let operation = '';
   let operationNumber = '';
-  await asStaff(browser, 'tecnico', 'receipt-sent', async ({ admin, api, page, report }) => {
-    const title = 'Operaciones de inventario';
+  const expiration = dayInPeru(200);
+  await asPharmacy(browser, 'tecnico', 'receipt-sent', async ({ admin, api, page, report }) => {
     // What follows does not depend on the form of the scopes.
     if (!(await scopesOf(admin, stock.users.tecnico)).length) await giveScope(admin, stock, 'tecnico', 'Inventory Clerk');
-    await openPage(page, 'operations', title);
+    await openPage(page, 'operations', pages.operations);
     try {
-      await fillReceipt(page, report, stock.items[2].name, 'FORM-1');
-      await page.locator('button[name=submit]').click();
-      await dialog(page).waitFor({ timeout: 30_000 });
-      report.question = clean(await dialog(page).innerText());
-      await dialog(page).getByRole('button', { name: 'Enviar' }).click();
-      await expect(dialog(page)).toHaveCount(0);
-      report.messages = await messages(page);
+      const { form, types } = await startOperation(page, 'Recepción');
+      report.types = types;
+      report.sources = await pick(list(form, 'Origen'), /Almacén Sintético/);
+      report.destinations = await pick(list(form, 'Destino'), /Almacén principal/);
+      report.responsible = await list(form, 'Persona responsable').inputValue();
+      expect.soft(report.responsible, 'whoever registers it answers for it').toMatch(/tecnico/);
+      await form.getByRole('button', { name: 'Enviar a revisión' }).click();
+      await expect(form.getByText('Debe agregar al menos un artículo')).toBeVisible();
+      const line = await addItem(form, stock.items[2].name);
+      await field(line, 'N.° de lote').fill('FORM-1');
+      await typeDate(page, line, expiration.typed);
+      await field(line, 'Cantidad').fill('8');
+      report.units = await pick(list(line, 'Unidad de empaque'), /^Caja × 10$/);
+      await field(line, 'Precio de compra').fill('12,50');
+      await checkLayout(page, 'form-receipt', 'body');
+      await form.getByRole('button', { name: 'Enviar a revisión' }).click();
+      report.messages = await readDone(page, 'Operación registrada');
+      await expect(dialog(page), 'nobody is asked twice').toHaveCount(0);
     } catch (error) {
       // What follows does not depend on the form.
       report.formFailed = String(error).slice(0, 900);
@@ -428,7 +584,7 @@ test('the technician sends a receipt, the manager returns it with a reason and t
     const mine = (await json(api, 'stockmanagement/stockoperation?status=SUBMITTED&v=full&limit=5')).results;
     operation = mine[0]?.uuid ?? await register(api, stock, 'receipt', {
       approvalRequired: true, destinationUuid: stock.parties.store, sourceUuid: stock.parties.source, stockOperationItems: [{
-        batchNo: 'FORM-1', expiration: inDays(200), quantity: 8, stockItemPackagingUOMUuid: stock.items[2].unit, stockItemUuid: stock.items[2].uuid,
+        batchNo: 'FORM-1', expiration: expiration.date, quantity: 8, stockItemPackagingUOMUuid: stock.items[2].unit, stockItemUuid: stock.items[2].uuid,
       }],
     });
     if (!mine.length) await act(api, operation, 'SUBMIT');
@@ -436,17 +592,19 @@ test('the technician sends a receipt, the manager returns it with a reason and t
     report.operation = sent;
     operationNumber = sent.operationNumber;
     expect.soft(report.formFailed, 'the receipt can be registered in the form').toBeUndefined();
+    expect.soft(sent.stockOperationItems[0]).toMatchObject({ batchNo: 'FORM-1', purchasePrice: 12.5, quantity: 8 });
+    expect.soft(String(sent.stockOperationItems[0].expiration).slice(0, 10), 'the day that is printed on the box').toBe(expiration.date);
   });
 
-  await asStaff(browser, 'jefe', 'receipt-returned', async ({ api, page, report }) => {
-    const title = 'Operaciones de inventario';
+  await asPharmacy(browser, 'jefe', 'receipt-returned', async ({ api, page, report }) => {
+    const title = pages.operations;
     await openPage(page, 'operations', title);
-    await page.getByRole('searchbox', { name: 'Buscar por número o lugar' }).fill(operationNumber);
-    await expect.poll(async () => (await namesOf(page, title)).length, { timeout: 30_000 }).toBe(1);
+    await findInList(page, title, 'Buscar por número o lugar', operationNumber);
     await page.getByRole('button', { name: `Detalles de ${operationNumber}` }).click();
     await page.getByRole('button', { name: 'Devolver' }).waitFor();
     report.details = clean(await table(page, title).innerText());
     expect(report.details).toContain('FORM-1');
+    expect(report.details, 'the same day that was typed').toMatch(dayOf(`${expiration.date}T00:00:00.000Z`));
     await checkLayout(page, 'operation-details');
     await page.getByRole('button', { name: 'Devolver' }).click();
     await dialog(page).getByRole('button', { name: 'Devolver' }).click();
@@ -461,21 +619,32 @@ test('the technician sends a receipt, the manager returns it with a reason and t
     expect([returned.status, returned.returnReason]).toEqual(['RETURNED', 'Falta la guía de remisión']);
   });
 
-  await asStaff(browser, 'tecnico', 'receipt-again', async ({ api, page, report }) => {
-    await openPage(page, 'operations?status=pending', 'Operaciones de inventario');
+  await asPharmacy(browser, 'tecnico', 'receipt-again', async ({ api, page, report }) => {
+    await openPage(page, 'operations?status=pending', pages.operations);
     await page.getByRole('searchbox', { name: 'Buscar por número o lugar' }).fill(operationNumber);
     await page.getByRole('button', { name: `Detalles de ${operationNumber}` }).click();
     await expect(page.getByText('Falta la guía de remisión')).toBeVisible();
     report.actions = (await page.locator('main').getByRole('button').allInnerTexts()).map(clean).filter(Boolean);
     await rowWith(page, operationNumber).getByRole('button', { name: operationNumber, exact: true }).click();
-    await settle(page);
-    await shot(page, 'form-returned');
-    await act(api, operation, 'SUBMIT');
+    const form = openForm(page);
+    await expect(form.getByText('Esta operación fue devuelta para corregirla')).toBeVisible({ timeout: 60_000 });
+    await expect(form.getByText('Falta la guía de remisión')).toBeVisible();
+    const line = form.getByRole('group', { name: stock.items[2].name });
+    await field(line, 'Cantidad').fill('9');
+    await field(form, 'Observaciones').fill('Guía de remisión 001-1234');
+    await checkLayout(page, 'form-returned', 'body');
+    await form.getByRole('button', { name: 'Enviar a revisión' }).click();
+    report.messages = await readDone(page, 'Operación registrada');
+    const again = await readOperation(api, operation);
+    report.operation = again;
+    expect([again.status, again.remarks, again.stockOperationItems.length, again.stockOperationItems[0].quantity])
+      .toEqual(['SUBMITTED', 'Guía de remisión 001-1234', 1, 9]);
+    expect(String(again.stockOperationItems[0].expiration).slice(0, 10), 'it does not move when it is saved again').toBe(expiration.date);
   });
 
-  await asStaff(browser, 'jefe', 'receipt-approved', async ({ api, page, report }) => {
-    await openPage(page, 'operations', 'Operaciones de inventario');
-    await page.getByRole('searchbox', { name: 'Buscar por número o lugar' }).fill(operationNumber);
+  await asPharmacy(browser, 'jefe', 'receipt-approved', async ({ api, page, report }) => {
+    await openPage(page, 'operations', pages.operations);
+    await findInList(page, pages.operations, 'Buscar por número o lugar', operationNumber);
     await page.getByRole('button', { name: `Detalles de ${operationNumber}` }).click();
     await page.getByRole('button', { name: 'Aprobar' }).click();
     report.question = clean(await dialog(page).innerText());
@@ -495,47 +664,72 @@ test('a disposal of more than there is says which batch runs short', async ({ br
   test.setTimeout(240_000);
   const stock = readStock();
   const { soon } = stock.batches;
-  await asStaff(browser, 'jefe', 'shortage', async ({ admin, api, page, report }) => {
+  await asPharmacy(browser, 'jefe', 'shortage', async ({ admin, api, page, report }) => {
     const reasons = await membersOf(admin, catalogs.reasons);
     const uuid = await register(api, stock, 'disposed', {
       approvalRequired: true, reasonUuid: oneOf(reasons, /vencimiento/i), sourceUuid: stock.parties.store, stockOperationItems: [{
         quantity: 17, stockBatchUuid: soon.uuid, stockItemPackagingUOMUuid: stock.items[0].unit, stockItemUuid: soon.item.uuid,
       }],
     });
-    // Whichever step checks the balance first.
-    const sent = await api.post('/openmrs/ws/rest/v1/stockmanagement/stockoperationaction', { data: { name: 'SUBMIT', reason: '', uuid } });
-    report.submit = { status: sent.status(), text: (await sent.text()).slice(0, 700) };
-    const operation = await readOperation(api, uuid);
-    report.operation = operation;
-    await openPage(page, 'operations', 'Operaciones de inventario');
-    await page.getByRole('searchbox', { name: 'Buscar por número o lugar' }).fill(operation.operationNumber);
-    await page.getByRole('button', { name: `Detalles de ${operation.operationNumber}` }).click();
-    await page.getByRole('button', { name: 'Cancelar' }).first().waitFor();
-    report.actions = (await page.locator('main').getByRole('button').allInnerTexts()).map(clean).filter(Boolean);
-    if (operation.status === 'NEW') {
-      // The balance is already checked when it is sent, and that starts in the form.
-      await rowWith(page, operation.operationNumber).getByRole('button', { name: operation.operationNumber, exact: true }).click();
-      await settle(page);
-      await page.getByText('Enviar/Completar').first().click({ timeout: 10_000 }).catch(() => undefined);
-      await page.locator('label[for="rbgApprovelRequired-true"]').click();
-      await page.locator('button[name=submit]').click();
-    } else {
-      await page.getByRole('button', { name: 'Aprobar' }).click();
-    }
-    await dialog(page).waitFor({ timeout: 30_000 });
-    await dialog(page).getByRole('button', { name: /^(Enviar|Aprobar)$/ }).click();
-    await expect(dialog(page)).toContainText('No se pudo actualizar la operación', { timeout: 30_000 });
-    report.refusal = clean(await dialog(page).innerText());
-    expect(report.refusal).toContain('SIN-020');
-    expect(report.refusal).toMatch(/Falta: 5 /);
-    await checkLayout(page, 'window-refused', '.cds--modal-container');
+    const { operationNumber } = await readOperation(api, uuid);
+    await openPage(page, 'operations', pages.operations);
+    await findInList(page, pages.operations, 'Buscar por número o lugar', operationNumber);
+    await rowWith(page, operationNumber).getByRole('button', { name: operationNumber, exact: true }).click();
+    const form = openForm(page);
+    await expect(form.getByText(/^En este lote hay 12 Caja/)).toBeVisible({ timeout: 60_000 });
+    await form.getByRole('button', { name: 'Enviar a revisión' }).click();
+    const refusal = form.getByRole('alert').filter({ hasText: 'SIN-020' });
+    await expect(refusal).toBeVisible({ timeout: 30_000 });
+    report.refusal = clean(await refusal.innerText());
+    expect(report.refusal).toMatch(/Falta: 5 Caja/);
+    await checkLayout(page, 'form-refused', 'body');
+    // What was typed is still there, and with what there is it can go on.
+    await field(form, 'Cantidad').fill('1');
+    await form.getByRole('button', { name: 'Enviar a revisión' }).click();
+    report.messages = await readDone(page, 'Operación registrada');
+    expect((await readOperation(api, uuid)).status).toBe('SUBMITTED');
+    await act(api, uuid, 'CANCEL', 'Prueba sintética');
+  });
+});
+
+test('a batch that has expired is disposed of in the screen', async ({ browser }) => {
+  test.setTimeout(300_000);
+  const { batches, items } = readStock();
+  await asPharmacy(browser, 'jefe', 'expired', async ({ api, page, report }) => {
+    await openPage(page, 'operations', pages.operations);
+    const { form } = await startOperation(page, 'Descarte');
+    report.places = await pick(list(form, 'Lugar'), /Almacén principal/);
+    report.reasons = await pick(list(form, 'Motivo'), /Vencimiento/);
+    const line = await addItem(form, items[0].name);
+    report.batch = await pick(list(line, 'Lote'), /^SIN-VENCE/);
+    report.batches = (await list(line, 'Lote').locator('option').allInnerTexts()).map(clean);
+    // The one that expires first goes first, and all of them say what is left.
+    expect(report.batches).toEqual([
+      expect.stringMatching(/Elija el lote/), expect.stringMatching(/^SIN-VENCE · Venció el .* · 6 Caja$/),
+      expect.stringMatching(/^SIN-020 · Vence el .* · 12 Caja$/), expect.stringMatching(/^SIN-150 · Vence el .* · 4 Caja$/),
+    ]);
+    await field(line, 'Cantidad').fill('6');
+    await pick(list(line, 'Unidad de empaque'), /^Caja × 10$/);
+    await tick(form, 'Completar ahora');
+    await checkLayout(page, 'form-disposal', 'body');
+    await form.getByRole('button', { name: 'Completar ahora' }).click();
+    report.messages = await readDone(page, 'Operación registrada');
+    const left = (await json(api, `stockmanagement/stockiteminventory?stockItemUuid=${items[0].uuid}&excludeExpired=false` +
+      '&groupBy=LocationStockItemBatchNo&includeBatchNo=true&v=default')).results
+      .filter(({ stockBatchUuid }: Entry) => stockBatchUuid === batches.expired.uuid);
+    report.left = left;
+    expect(left.reduce((total: number, { quantity }: { quantity: number }) => total + quantity, 0), 'what is left of it').toBe(0);
+    await page.goto(app);
+    await expect(page.getByRole('region', { name: /^Por vencer/ })).toContainText('SIN-020', { timeout: 90_000 });
+    await settle(page);
+    await expect(page.getByRole('region', { name: /^Por vencer/ })).not.toContainText('SIN-VENCE');
   });
 });
 
 test('the operations are found by number, place, type and date on every page', async ({ browser }) => {
   test.setTimeout(300_000);
-  await asStaff(browser, 'jefe', 'operations', async ({ api, page, report }) => {
-    const title = 'Operaciones de inventario';
+  await asPharmacy(browser, 'jefe', 'operations', async ({ api, page, report }) => {
+    const title = pages.operations;
     const total = (await json(api, 'stockmanagement/stockoperation?v=default&limit=1&totalCount=true')).totalCount;
     await openPage(page, 'operations', title);
     const seen = new Set<string>();
@@ -556,8 +750,8 @@ test('the operations are found by number, place, type and date on every page', a
     await page.getByLabel('Tipo de operación', { exact: true }).selectOption({ label: 'Descarte' });
     await expect.poll(async () => (await namesOf(page, title, 1)).every(name => /Descarte/.test(name)), { timeout: 30_000 }).toBeTruthy();
     report.disposals = await namesOf(page, title, 1);
-    await typeDate(page, page.locator('main'), daysAgo(1), 0);
-    await typeDate(page, page.locator('main'), daysAgo(0), 1);
+    await typeDate(page, page.locator('main'), dayInPeru(-1).typed, 0);
+    await typeDate(page, page.locator('main'), dayInPeru(0).typed, 1);
     await settle(page);
     report.recent = await namesOf(page, title, 1);
     expect((report.recent as string[]).length, 'the disposals since yesterday').toBeGreaterThan(0);
@@ -565,29 +759,43 @@ test('the operations are found by number, place, type and date on every page', a
   });
 });
 
-test('a report of the stock is requested and downloaded', async ({ browser }) => {
-  test.setTimeout(420_000);
-  await asStaff(browser, 'reportes', 'report', async ({ page, report }) => {
-    await openPage(page, 'reports', 'Reportes');
-    await page.getByRole('button', { name: 'Nuevo reporte' }).click();
-    await page.locator('#report').waitFor({ timeout: 60_000 });
-    await settle(page);
-    await page.locator('#report').click();
-    report.names = (await page.getByRole('option').allInnerTexts()).map(clean);
-    await page.getByRole('option').filter({ hasText: /stock status|estado/i }).first().click();
-    await settle(page);
-    await checkLayout(page, 'form-report', 'body');
-    report.fields = (await page.locator('form label, form legend').allInnerTexts()).map(clean).filter(Boolean);
-    if (await page.locator('#inventoryGroupBy').count()) await page.locator('#inventoryGroupBy').selectOption('LocationStockItem');
-    if (await page.locator('#location').count()) await page.locator('#location').selectOption({ index: 1 });
-    await page.getByRole('button', { name: 'Guardar' }).click();
-    await settle(page);
-    report.messages = await messages(page);
-    await expect(page.getByRole('link', { name: 'Descargar' }).first()).toBeVisible({ timeout: 180_000 });
-    const address = await page.getByRole('link', { name: 'Descargar' }).first().getAttribute('href');
-    const file = await page.request.get(address!);
-    report.file = { address, size: (await file.body()).length, status: file.status(), type: file.headers()['content-type'] };
-    expect(file.status()).toBe(200);
+test('the reports are requested and downloaded', async ({ browser }) => {
+  test.setTimeout(900_000);
+  await asPharmacy(browser, 'reportes', 'report', async ({ page, report }) => {
+    await openPage(page, 'reports', pages.reports);
+    /** Asks for a report, waits until the server has made it and gives back what it says. */
+    const ask = async (name: string, answer: (form: Locator) => Promise<unknown> = async () => undefined) => {
+      await page.getByRole('button', { name: 'Nuevo reporte' }).click();
+      const form = openForm(page);
+      report.offered = await pick(list(form, 'Reporte'), new RegExp(`^${name}$`));
+      await settle(page);
+      await answer(form);
+      await checkLayout(page, `form-report-${name.split(' ')[0].toLowerCase()}`, 'body');
+      await form.getByRole('button', { name: 'Generar reporte' }).click();
+      await readDone(page, 'Reporte pedido');
+      const row = rowWith(page, name);
+      await expect(row).toContainText(/Completado|Fallido/, { timeout: 180_000 });
+      const text = clean(await row.innerText());
+      expect(text, name).toContain('Completado');
+      const address = await row.getByRole('link', { name: /^Descargar/ }).getAttribute('href');
+      const file = await page.request.get(address!);
+      expect(file.status()).toBe(200);
+      const content = await file.text();
+      report[name] = { address, content: content.slice(0, 2500), row: text, type: file.headers()['content-type'] };
+      return content;
+    };
+
+    const inStock = await ask('Existencias en una fecha', async form => {
+      await pick(list(form, 'Una fila por'), /Artículo, lugar y lote/);
+      await pick(list(form, 'Lugar'), /Almacén principal/);
+    });
+    expect(inStock).toContain('SIN-020');
+    // It looks at the days that come, which could not be asked for.
+    const expiring = await ask('Vencimientos');
+    expect(expiring).toContain('SIN-020');
+    expect(expiring).not.toContain('SIN-900');
+    // It always failed, because one of its answers was missing.
+    await ask('Recetas atendidas y pendientes');
     await checkLayout(page, 'reports');
   });
 });
