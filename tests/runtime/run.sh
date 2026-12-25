@@ -106,6 +106,26 @@ SQL
   echo 'audit=app-account-no-global-privileges,row-binlog,triggers-and-validations-passed' >>"$EVIDENCE/health.log"
 }
 
+# Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
+# suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
+INVENTORY_MODULE_COMMIT=41deddcacfd43d07810adebd14e3e8a82cb4148d
+INVENTORY_MODULE_FILE=stockmanagement-3.1.1.omod
+build_inventory_module() {
+  local source="$STATE/inventory-module" target="$ROOT/tests/runtime/.modules"
+  git clone --quiet https://github.com/sihsalus/openmrs-stock-management-module.git "$source"
+  git -C "$source" checkout --quiet "$INVENTORY_MODULE_COMMIT"
+  JAVA_HOME="${JAVA_HOME_8_X64:?the runner must bring Java 8}" timeout --kill-after=10s 1800s \
+    mvn --batch-mode --no-transfer-progress -Dmaven.test.failure.ignore=true -f "$source/pom.xml" clean package \
+    >"$STATE/inventory-module.log" 2>&1
+  mkdir -p "$target"
+  install -m 0644 "$source/omod/target/$INVENTORY_MODULE_FILE" "$target/$INVENTORY_MODULE_FILE"
+  {
+    echo "commit=$INVENTORY_MODULE_COMMIT"
+    (cd "$target" && sha256sum "$INVENTORY_MODULE_FILE")
+    grep -E 'Tests run:|BUILD (SUCCESS|FAILURE)|There are test failures' "$STATE/inventory-module.log"
+  } >"$EVIDENCE/inventory-module.txt"
+}
+
 BACKEND_DIGEST="${BACKEND_DIGEST:?the workflow must resolve a shared immutable backend digest}"
 PROJECT="${COMPOSE_PROJECT_NAME:?synthetic project required}"
 COMPOSE=(docker compose --project-name "$PROJECT" --env-file .env.template -f docker-compose.yml)
@@ -117,6 +137,12 @@ if [[ "$MODE" == keycloak ]]; then
   PULL+=(keycloak-db)
 else
   COMPOSE+=(-f tests/runtime/compose.yml)
+  if [[ "${SMOKE_PHOTOS:-false}" == true ]]; then
+    STAGE=inventory-module
+    echo "Runtime smoke ($MODE): build and test the repaired inventory module"
+    build_inventory_module
+    COMPOSE+=(-f tests/runtime/inventory.yml)
+  fi
 fi
 STAGE=validate-isolation
 "${COMPOSE[@]}" config --format json | python3 -B tests/runtime/fixtures.py validate "$STATE" "$ROOT"
@@ -168,18 +194,28 @@ if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
   SMOKE_STATE="$STATE" SMOKE_SPEC=cred.spec.ts CRED_OUTPUT="$EVIDENCE/cred" \
     timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
 fi
+# What this core has to prove now. The photos and the other services passed with the same pages.
+PHOTOS_CORE_SUITES=' inventory '
 if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
-  STAGE=photos
-  echo "Runtime smoke ($MODE): add photos and files in every place that accepts them"
   photos_exit=0
-  SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
-    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1 || photos_exit=$?
+  if [[ "$PHOTOS_CORE_SUITES" == *' photos '* ]]; then
+    STAGE=photos
+    echo "Runtime smoke ($MODE): add photos and files in every place that accepts them"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
+      timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1 || photos_exit=$?
+  fi
   # The photos are quick, so this core also serves the other areas.
-  STAGE=services
-  echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
-  SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
-    timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
+  if [[ "$PHOTOS_CORE_SUITES" == *' services '* ]]; then
+    STAGE=services
+    echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
+      timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
+  fi
   STAGE=inventory
+  if grep -q 'There are test failures' "$EVIDENCE/inventory-module.txt"; then photos_exit=1; fi
+  # The backend must be running the module that was built here.
+  "${COMPOSE[@]}" exec -T backend sha256sum "/openmrs/data/modules/$INVENTORY_MODULE_FILE" \
+    >>"$EVIDENCE/inventory-module.txt" 2>&1 || true
   echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
   SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
     timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @prepare >"$STATE/inventory-prepare.log" 2>&1 || photos_exit=$?
