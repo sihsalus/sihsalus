@@ -169,30 +169,12 @@ if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
     timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
 fi
 if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
-  STAGE=photos
-  echo "Runtime smoke ($MODE): add photos and files in every place that accepts them"
-  photos_exit=0
-  SMOKE_STATE="$STATE" SMOKE_SPEC=photos.spec.ts PHOTOS_OUTPUT="$EVIDENCE/photos" \
-    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1 || photos_exit=$?
-  # The photos are quick, so this core also serves the other areas.
-  STAGE=services
-  echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
-  SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
-    timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
-  STAGE=inventory
-  echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
-  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
-    timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @prepare >"$STATE/inventory-prepare.log" 2>&1 || photos_exit=$?
-  # OpenMRS does not receive a batch that has expired, so one of them expires here while it is in the store.
-  # shellcheck disable=SC2016
-  "${COMPOSE[@]}" exec -T db sh -c \
-    'MYSQL_PWD="$MYSQL_PASSWORD" mariadb --user="$MYSQL_USER" --database=openmrs' \
-    2>>"$STATE/database-check.log" <<'SQL' || photos_exit=$?
-UPDATE stockmgmt_stock_batch SET expiration = UTC_DATE() - INTERVAL 5 DAY WHERE batch_no = 'SIN-VENCE';
-SQL
-  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
-    timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
-  (( photos_exit == 0 ))
+  # Only on this branch: the suite with photos lends its core to the questions about beds.
+  STAGE=beds-probe
+  echo "Runtime smoke ($MODE): ask the bed module and the administration pages what they accept"
+  mkdir -p "$EVIDENCE/beds-probe"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=beds-probe.spec.ts BEDS_PROBE_OUTPUT="$EVIDENCE/beds-probe" \
+    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/beds-probe.log" 2>&1
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
   STAGE=registration
