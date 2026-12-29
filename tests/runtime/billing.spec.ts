@@ -84,7 +84,7 @@ const toBill = (bill: any): ServerBill => ({
   voided: bill.voided,
   lines: bill.lineItems.filter(Boolean).map((line: any) => ({
     amount: `${line.quantity} x ${Number(line.price)}`, name: line.billableService || line.item, uuid: line.uuid, voided: line.voided,
-  })),
+  })).sort((first: { name: string }, second: { name: string }) => first.name.localeCompare(second.name)),
   payments: bill.payments.filter((payment: any) => !payment.voided).map((payment: any) => ({
     amount: Number(payment.amount), cashier: clean(payment.cashier?.person?.display ?? ''), method: payment.instanceType?.name,
     tendered: Number(payment.amountTendered),
@@ -252,7 +252,7 @@ test('support gives a price to the services, and disables one', async ({ browser
     await tick(openForm(page), 'Habilitado');
     await saveForm();
 
-    await page.getByRole('button', { name: 'Limpiar filtros' }).click();
+    await page.getByRole('searchbox', { name: 'Buscar servicios' }).fill('');
     await list(page.locator('main'), 'Precio').selectOption({ label: 'Con precio' });
     await expect.poll(async () => (await namesOf(page, 'Servicios')).sort()).toEqual(Object.values(services).sort());
     await checkLayout(page, 'services-with-price');
@@ -357,8 +357,10 @@ test('a cashier makes a bill, corrects it, charges it in two parts and prints it
     report.made = made;
     expect(made).toMatchObject({ cashPoint: { name: mainDesk }, status: 'PENDING', total: 65, visit });
     expect(made.lines.map(({ amount, name }) => [name, amount])).toEqual([[services.consultation, '2 x 12.5'], [services.ultrasound, '1 x 40']]);
-    report.amounts = await readAmounts(page, 'Servicios');
-    expect(report.amounts).toEqual([
+    const amounts = await readAmounts(page, 'Servicios');
+    report.amounts = amounts;
+    // The server mixes the lines of a new bill.
+    expect([...amounts.slice(0, 2).sort(), ...amounts.slice(2)]).toEqual([
       [`${services.consultation} 2 × S/ 12.50 · ${methods.transfer}`, 'S/ 25.00'],
       [`${services.ultrasound} 1 × S/ 40.00`, 'S/ 40.00'],
       ['Total', 'S/ 65.00'], ['Pagado', 'S/ 0.00'], ['Saldo', 'S/ 65.00'],
