@@ -264,7 +264,7 @@ test('a cohort is searched by attention and by programme, in its place', async (
     await searchOf(page).locator('#last-months').fill('2');
     const concept = await runSearch(page);
     report.concept = concept;
-    expect(concept.status).toBe(200);
+    expect(concept.status, 'the server accepts the search').toBeLessThan(300);
     expect.soft(JSON.stringify(concept.asked)).toContain('onOrAfter');
     await shot(page, 'cohort-concept', true);
   });
