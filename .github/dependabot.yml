@@ -1,4 +1,17 @@
 version: 2
+
+# A Dependabot job reaches only the hosts on GitHub's default list and the
+# registries declared here. A repository named only in pom.xml is refused by the
+# job's proxy ("egress not allowlisted"). OpenMRS's repository redirects every
+# request to its JFrog host, so both are declared. Neither needs credentials.
+registries:
+  openmrs:
+    type: maven-repository
+    url: https://mavenrepo.openmrs.org/public
+  openmrs-jfrog:
+    type: maven-repository
+    url: https://openmrs.jfrog.io/artifactory/public
+
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -9,6 +22,9 @@ updates:
       include: "scope"
   - package-ecosystem: "maven"
     directory: "/"
+    registries:
+      - openmrs
+      - openmrs-jfrog
     schedule:
       interval: "daily"
     open-pull-requests-limit: 10
@@ -17,3 +33,10 @@ updates:
     commit-message:
       prefix: "maven"
       include: "scope"
+    # OpenMRS Core and the distribution's modules follow backend/version-rules.xml,
+    # and check-dependency-updates.yml proposes their releases. Dependabot must
+    # still read their versions, or the job fails, but it proposes none of them.
+    ignore:
+      - dependency-name: "org.openmrs:*"
+      - dependency-name: "org.openmrs.module:*"
+      - dependency-name: "org.openmrs.web:*"
