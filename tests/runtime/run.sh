@@ -106,9 +106,9 @@ SQL
   echo 'audit=app-account-no-global-privileges,row-binlog,triggers-and-validations-passed' >>"$EVIDENCE/health.log"
 }
 
-# What this core has to prove now, among photos, services, inventory, beds and ward. The others passed with the same
-# pages. The ward goes after the beds, which start from a hospital without any.
-PHOTOS_CORE_SUITES=' beds ward '
+# What this core has to prove now, among photos, services, inventory, billing, beds and ward. The others passed with the
+# same pages. The ward goes after the beds, which start from a hospital without any.
+PHOTOS_CORE_SUITES=' billing '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
@@ -262,6 +262,12 @@ UPDATE stockmgmt_stock_batch SET expiration = UTC_DATE() - INTERVAL 5 DAY WHERE 
 SQL
     SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
       timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
+  fi
+  if [[ "$PHOTOS_CORE_SUITES" == *' billing '* ]]; then
+    STAGE=billing
+    echo "Runtime smoke ($MODE): set the prices, make a bill, change it, charge it and print it as the cash desk"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=billing.spec.ts BILLING_OUTPUT="$EVIDENCE/billing" \
+      timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/billing.log" 2>&1 || photos_exit=$?
   fi
   if [[ "$PHOTOS_CORE_SUITES" == *' beds '* ]]; then
     STAGE=beds
