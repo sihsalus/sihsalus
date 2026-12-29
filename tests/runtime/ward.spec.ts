@@ -794,13 +794,29 @@ test('nobody leaves a ward with something half written without being asked', asy
   test.setTimeout(420_000);
   const { attended } = readPatients();
   await asStaff(browser, 'enfermera', 'half-written', async ({ page, report }) => {
+    // Every address that is added to the history, and who adds it: a ward that is there twice makes going back do nothing.
+    await page.addInitScript(() => {
+      const calls: string[][] = ((window as any).historyCalls = []);
+      for (const name of ['pushState', 'replaceState'] as const) {
+        const original = history[name];
+        history[name] = function (this: History, ...values: Parameters<History['pushState']>) {
+          const from = (new Error().stack ?? '').split('\n').slice(2, 9).map(line => line.trim().replace(/https?:\/\/[^/]+/, ''));
+          calls.push([name, String(values[2]), location.pathname, ...from]);
+          return original.apply(this, values);
+        };
+      }
+    });
     await openWard(page, wards.maternity);
+    report.entries = [await page.evaluate(() => history.length)];
     // One ward more in between: whoever stays with what they were writing takes the place of the page they went back to.
     for (const name of ['Sala Pediátrica', wards.infectious.name]) {
       await page.getByRole('combobox', { name: /Sala de hospitalización/ }).click();
       await page.getByRole('option', { name }).click();
       await page.getByRole('heading', { name }).waitFor();
+      await settle(page);
+      (report.entries as number[]).push(await page.evaluate(() => history.length));
     }
+    report.historyCalls = await page.evaluate(() => (window as any).historyCalls);
     await cardOf(page, attended).waitFor();
     await settle(page);
     await openPatient(page, attended, 'Notas');
@@ -834,6 +850,9 @@ test('nobody leaves a ward with something half written without being asked', asy
 
     await page.evaluate(() => history.back());
     await question.getByRole('button', { name: 'Descartar cambios' }).click();
+    await page.waitForTimeout(3000);
+    report.afterLeaving = await readRoute();
+    expect.soft(report.entries, 'each ward is once in the history').toEqual([2, 3, 4]);
     await page.getByRole('heading', { name: wards.maternity.name }).waitFor();
     // The panels of a patient stay on their ward.
     await isClosed(page);
