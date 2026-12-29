@@ -290,7 +290,7 @@ export async function inspectLayout(page: Page, rootSelector = 'main') {
     const nameOf = (node: Element) => {
       const field = node as HTMLInputElement;
       return (field.innerText?.trim() || node.getAttribute('aria-label') || node.getAttribute('aria-labelledby') ||
-        node.getAttribute('title') || [...(field.labels ?? [])].map(label => label.innerText.trim()).join(' ') ||
+        node.getAttribute('title') || [...(field.labels ?? [])].map(label => label.textContent?.trim()).join(' ') ||
         node.querySelector('img[alt]')?.getAttribute('alt') || node.querySelector('svg title')?.textContent?.trim());
     };
     const controls = [...root.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')]
@@ -401,6 +401,13 @@ export function staffSuite(name: string, output: string) {
         const url = new URL(response.url());
         const body = response.request().method() === 'POST' ? (await response.text().catch(() => '')).slice(0, 300) : '';
         problems.add(`${response.request().method()} ${response.status()} ${url.pathname} ${body}`.trim());
+      } else if (response.url().includes('/emrapi/inpatient/')) {
+        // This module answers 200 with its error written where the list should be.
+        const answer = await response.json().catch(() => ({ results: [] }));
+        if (!Array.isArray(answer.results)) {
+          const reason = answer.localizedMessage ?? answer.message ?? answer.cause?.message ?? Object.keys(answer).join(', ');
+          problems.add(`GET 200 ${new URL(response.url()).pathname} without its list: ${String(reason).slice(0, 300)}`);
+        }
       }
     });
     const report: Entry = {};

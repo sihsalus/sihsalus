@@ -163,7 +163,8 @@ test('prepare the ward, its beds and its patients @published', async ({ context 
   const admin = context.request;
   // Nobody but the support staff can open a ward today. This is what a nurse would need besides their role.
   const nurse = ['SIHSALUS Login', 'Provider', 'Enfermera'];
-  const reading = ['app:home.hospitalizacion', 'Get Admission Locations', 'Get Beds'];
+  // EMRAPI finds the encounter types of the ward by their code, and without the last one it answers no list.
+  const reading = ['app:home.hospitalizacion', 'Get Admission Locations', 'Get Beds', 'View Metadata Via Mapping'];
   const { location } = await prepareStaff(admin, { enfermera: nurse, lectora: nurse }, {
     enfermera: [
       ...reading, 'app:home.hospitalizacion.editar', 'Assign Beds', 'Edit Admission Locations', 'app:opciones.registrarAcompanante', 'Add People',
@@ -301,10 +302,10 @@ test('every panel of a patient opens, and their vital signs are taken on the war
     await checkLayout(page, 'panel-patient', 'body');
 
     const panels = {
-      'Nota del paciente': () => field(openForm(page), 'Nota'),
+      Notas: () => field(openForm(page), 'Nota'),
       Traslado: () => openForm(page).locator('label').filter({ hasText: wards.maternity.name }),
       Egreso: () => openForm(page).locator('label').filter({ hasText: 'Alta hospitalaria' }),
-      'Formularios clínicos': () => page.getByRole('button', { name: /HOSP-013/ }),
+      Formularios: () => page.getByRole('button', { name: /HOSP-013/ }),
       Órdenes: () => page.getByRole('heading', { name: /^Órdenes de laboratorio \(/ }),
     };
     for (const device of ['desktop', 'phone'] as const) {
@@ -356,7 +357,7 @@ test('a note is written, corrected and deleted', async ({ browser }) => {
       await page.getByRole('menuitem', { name: option, exact: true }).click();
     };
     await openWard(page);
-    await openPatient(page, attended, 'Nota del paciente');
+    await openPatient(page, attended, 'Notas');
     await expect.soft(page.getByText('Aún no hay notas en esta consulta')).toBeVisible();
     await send(page, 'Guardar nota');
     await openForm(page).getByText('Escriba la nota clínica').waitFor();
@@ -370,7 +371,7 @@ test('a note is written, corrected and deleted', async ({ browser }) => {
     ]);
 
     // The menu of the patient is still there for what comes next.
-    await page.getByRole('button', { name: 'Nota del paciente', exact: true }).filter({ visible: true }).last().click();
+    await page.getByRole('button', { name: 'Notas', exact: true }).filter({ visible: true }).last().click();
     await written(first).waitFor();
     await settle(page);
     await checkLayout(page, 'notes', 'body');
@@ -534,7 +535,7 @@ test('a clinical form is filled on the ward, and the patient stays on it', async
   await asStaff(browser, 'enfermera', 'clinical-form', async ({ admin, page, report }) => {
     await admit(admin, examined, wards.infectious, 'H-07');
     await openWard(page);
-    await openPatient(page, examined, 'Formularios clínicos');
+    await openPatient(page, examined, 'Formularios');
     const glasgow = page.getByRole('button', { name: /HOSP-013/ }).filter({ visible: true }).first();
     await glasgow.waitFor();
     report.panel = clean(await page.locator('body').innerText()).slice(-2500);
@@ -790,12 +791,15 @@ test('nobody leaves a ward with something half written without being asked', asy
   const { attended } = readPatients();
   await asStaff(browser, 'enfermera', 'half-written', async ({ page, report }) => {
     await openWard(page, wards.maternity);
-    await page.getByRole('combobox', { name: /Sala de hospitalización/ }).click();
-    await page.getByRole('option', { name: wards.infectious.name }).click();
-    await page.getByRole('heading', { name: wards.infectious.name }).waitFor();
+    // One ward more in between: whoever stays with what they were writing takes the place of the page they went back to.
+    for (const name of ['Sala Pediátrica', wards.infectious.name]) {
+      await page.getByRole('combobox', { name: /Sala de hospitalización/ }).click();
+      await page.getByRole('option', { name }).click();
+      await page.getByRole('heading', { name }).waitFor();
+    }
     await cardOf(page, attended).waitFor();
     await settle(page);
-    await openPatient(page, attended, 'Nota del paciente');
+    await openPatient(page, attended, 'Notas');
     await field(openForm(page), 'Nota').fill('Nota a medias');
 
     await page.evaluate(() => history.back());
@@ -814,7 +818,7 @@ test('nobody leaves a ward with something half written without being asked', asy
     await page.getByRole('heading', { name: wards.maternity.name }).waitFor();
     // The panels of a patient stay on their ward.
     await isClosed(page);
-    await expect(page.getByRole('button', { name: 'Nota del paciente', exact: true }).filter({ visible: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Notas', exact: true }).filter({ visible: true })).toHaveCount(0);
     expect(new URL(page.url()).pathname).toContain(wards.maternity.uuid);
   });
 });
@@ -841,11 +845,11 @@ test('whoever can only look at the ward is not offered to change it', async ({ b
     await openWard(page);
     await openPatient(page, attended);
     report.patientButtons = await offered();
-    for (const action of ['Nota del paciente', 'Traslado', 'Egreso', 'Órdenes', 'Registrar signos vitales']) {
+    for (const action of ['Notas', 'Traslado', 'Egreso', 'Órdenes', 'Registrar signos vitales']) {
       expect.soft(report.patientButtons).not.toContain(action);
     }
     await checkLayout(page, 'read-only-patient', 'body');
-    const forms = page.getByRole('button', { name: 'Formularios clínicos', exact: true }).filter({ visible: true });
+    const forms = page.getByRole('button', { name: 'Formularios', exact: true }).filter({ visible: true });
     if (await forms.count()) {
       await forms.last().click();
       const form = page.getByRole('button', { name: /HOSP-013/ }).filter({ visible: true }).first();
@@ -863,7 +867,10 @@ test('the proposed permissions are enough for what each one does', async () => {
   const output = process.env.WARD_OUTPUT!;
   const denied = fs.readdirSync(output).filter(file => file.endsWith('.json')).flatMap(file => {
     const { problems = [] } = JSON.parse(fs.readFileSync(path.join(output, file), 'utf8')) as { problems?: string[] };
-    return problems.filter(problem => / 403 /.test(problem)).map(problem => `${file}: ${problem}`);
+    return problems
+      // Whoever prescribes is refused the saved prescriptions everywhere, not only on a ward, and prescribes without them.
+      .filter(problem => / 403 /.test(problem) && !problem.endsWith('/ordertemplates/orderTemplate'))
+      .map(problem => `${file}: ${problem}`);
   });
   save('denied', denied);
   expect(denied).toEqual([]);
