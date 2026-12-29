@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  chosenIn, clean, createPatient, dialog, field, hoursAgo, json, list, messages, namesOf, openForm, readDone, settle, spa, staffSuite, table,
-  tick,
+  chosenIn, clean, createPatient, dialog, field, hoursAgo, json, list, messages, namesOf, openForm, readDone, rest, settle, spa, staffSuite, table,
+  tick, viewports,
 } from './staff';
 
 // The beds of the hospital, from the first one that somebody registers until a patient leaves it.
@@ -263,7 +263,12 @@ test('a patient is admitted to a bed, is moved to another one and leaves', async
     await checkLayout(page, 'ward-empty');
 
     await page.getByRole('button', { name: 'Administrar' }).click();
-    await page.getByRole('button', { name: 'Agregar paciente a hospitalización' }).click();
+    const add = page.getByRole('button', { name: 'Agregar paciente a hospitalización' });
+    await add.waitFor();
+    await settle(page);
+    report.requests = clean(await page.locator('body').innerText()).slice(0, 2000);
+    await shot(page, 'ward-requests');
+    await add.click();
     const search = page.getByRole('searchbox', { name: /Buscar paciente por nombre/ }).filter({ visible: true }).last();
     await search.fill(admitted.name);
     await page.getByText(admitted.name).filter({ visible: true }).last().click();
@@ -337,6 +342,10 @@ test('a bed that a patient takes while its form is open keeps them', async ({ br
   const { sudden } = readPatients();
   await asStaff(browser, 'soporte', 'just-occupied', async ({ admin, page, report }) => {
     const { users } = readState();
+    const { id: freeBed, patients } = (await readBeds(admin))['V-01'];
+    // Nobody is in it if the previous test ended well.
+    expect.soft(patients).toEqual([]);
+    for (const patient of patients) await admin.delete(`${rest}/beds/${freeBed}?patientUuid=${patient}`);
     await openBeds(page);
     const form = await openRow(page, 'Camas', 'V-01');
     await list(form, 'Estado').selectOption({ label: 'En aislamiento' });
@@ -368,9 +377,17 @@ test('the beds are found on every page by what they have', async ({ browser }) =
     await expect.poll(async () => (await namesOf(page, 'Camas')).length).toBe(10);
     report.firstPage = await rowsOf(page, 'Camas');
     await checkLayout(page, 'beds');
-    await page.getByRole('button', { name: /siguiente/i }).filter({ visible: true }).click();
+    const next = page.getByRole('button', { name: /siguiente/i }).filter({ visible: true });
+    for (const device of ['phone', 'narrow'] as const) {
+      await page.setViewportSize(viewports[device]);
+      await next.scrollIntoViewIfNeeded();
+      await expect.soft(next, `the arrow of the next page on ${device}`).toBeInViewport({ ratio: 1 });
+      await shot(page, `beds-pages-${device}`);
+    }
+    await next.click();
     await expect.poll(async () => (await namesOf(page, 'Camas')).length).toBe(5);
     report.secondPage = await rowsOf(page, 'Camas');
+    await page.setViewportSize(viewports.desktop);
 
     await page.getByRole('searchbox', { name: 'Buscar camas' }).fill('p-1');
     await expect.poll(() => namesOf(page, 'Camas')).toEqual(['P-10', 'P-11', 'P-12']);
@@ -385,8 +402,10 @@ test('the beds are found on every page by what they have', async ({ browser }) =
     await shot(page, 'beds-without-results');
     await clear.click();
     await expect.poll(async () => (await namesOf(page, 'Camas')).length).toBe(10);
+    const tagged = Object.values(await readBeds(admin)).filter(({ tags }) => tags.includes('Con oxígeno')).map(({ number }) => number);
+    expect.soft(tagged.sort()).toEqual(['V-01', 'V-03']);
     await list(page.locator('main'), 'Etiqueta').selectOption({ label: 'Con oxígeno' });
-    await expect.poll(async () => (await namesOf(page, 'Camas')).sort()).toEqual(['V-01', 'V-03']);
+    await expect.poll(async () => (await namesOf(page, 'Camas')).sort()).toEqual(tagged);
 
     await openPage(page, '', 'Resumen');
     report.summary = clean(await page.locator('main').innerText());
@@ -399,18 +418,20 @@ test('the beds are found on every page by what they have', async ({ browser }) =
 test('what is no longer needed is removed, and what is in use says why it stays', async ({ browser }) => {
   test.setTimeout(420_000);
   await asStaff(browser, 'soporte', 'removal', async ({ admin, page, report }) => {
+    let beds = await readBeds(admin);
+    const tagged = Object.values(beds).filter(({ tags }) => tags.includes('Con oxígeno')).length;
     await openPage(page, '/bed-tags', 'Etiquetas de cama');
     let form = await openRow(page, 'Etiquetas de cama', 'Con oxígeno');
     await form.getByRole('button', { name: 'Eliminar etiqueta' }).click();
     await dialog(page).getByRole('button', { name: 'Eliminar', exact: true }).waitFor();
     report.tagDialog = clean(await dialog(page).innerText());
     expect.soft(report.tagDialog).toContain('¿Eliminar la etiqueta Con oxígeno?');
-    expect.soft(report.tagDialog).toContain('La perderán 2 camas.');
+    expect.soft(report.tagDialog).toContain(tagged === 1 ? 'La perderá 1 cama.' : `La perderán ${tagged} camas.`);
     await checkLayout(page, 'removal', '.cds--modal-container');
     await dialog(page).getByRole('button', { name: 'Eliminar', exact: true }).click();
     await readDone(page, 'Etiqueta de cama eliminada');
     await isClosed(page);
-    let beds = await readBeds(admin);
+    beds = await readBeds(admin);
     expect(Object.values(beds).flatMap(({ tags }) => tags), 'no bed keeps it').toEqual([]);
 
     await openPage(page, '/bed-types', 'Tipos de cama');

@@ -106,6 +106,9 @@ SQL
   echo 'audit=app-account-no-global-privileges,row-binlog,triggers-and-validations-passed' >>"$EVIDENCE/health.log"
 }
 
+# What this core has to prove now, among photos, services, inventory and beds. The others passed with the same pages.
+PHOTOS_CORE_SUITES=' beds '
+
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
 INVENTORY_MODULE_COMMIT=6efee22271f21d675187ca05d82a3cfbfd582d46
@@ -137,7 +140,7 @@ if [[ "$MODE" == keycloak ]]; then
   PULL+=(keycloak-db)
 else
   COMPOSE+=(-f tests/runtime/compose.yml)
-  if [[ "${SMOKE_PHOTOS:-false}" == true ]]; then
+  if [[ "${SMOKE_PHOTOS:-false}" == true && "$PHOTOS_CORE_SUITES" == *' inventory '* ]]; then
     STAGE=inventory-module
     echo "Runtime smoke ($MODE): build and test the repaired inventory module"
     build_inventory_module
@@ -194,8 +197,6 @@ if [[ "${SMOKE_CRED:-false}" == true && "$MODE" == local ]]; then
   SMOKE_STATE="$STATE" SMOKE_SPEC=cred.spec.ts CRED_OUTPUT="$EVIDENCE/cred" \
     timeout --kill-after=10s 5400s npm --prefix tests/runtime test >"$STATE/cred.log" 2>&1
 fi
-# What this core has to prove now. The photos and the other services passed with the same pages.
-PHOTOS_CORE_SUITES=' inventory '
 if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
   photos_exit=0
   if [[ "$PHOTOS_CORE_SUITES" == *' photos '* ]]; then
@@ -211,27 +212,31 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
     SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
       timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
   fi
-  STAGE=inventory
-  if grep -q 'There are test failures' "$EVIDENCE/inventory-module.txt"; then photos_exit=1; fi
-  # The backend must be running the module that was built here.
-  "${COMPOSE[@]}" exec -T backend sha256sum "/openmrs/data/modules/$INVENTORY_MODULE_FILE" \
-    >>"$EVIDENCE/inventory-module.txt" 2>&1 || true
-  echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
-  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
-    timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @prepare >"$STATE/inventory-prepare.log" 2>&1 || photos_exit=$?
-  # OpenMRS does not receive a batch that has expired, so one of them expires here while it is in the store.
-  # shellcheck disable=SC2016
-  "${COMPOSE[@]}" exec -T db sh -c \
-    'MYSQL_PWD="$MYSQL_PASSWORD" mariadb --user="$MYSQL_USER" --database=openmrs' \
-    2>>"$STATE/database-check.log" <<'SQL' || photos_exit=$?
+  if [[ "$PHOTOS_CORE_SUITES" == *' inventory '* ]]; then
+    STAGE=inventory
+    if grep -q 'There are test failures' "$EVIDENCE/inventory-module.txt"; then photos_exit=1; fi
+    # The backend must be running the module that was built here.
+    "${COMPOSE[@]}" exec -T backend sha256sum "/openmrs/data/modules/$INVENTORY_MODULE_FILE" \
+      >>"$EVIDENCE/inventory-module.txt" 2>&1 || true
+    echo "Runtime smoke ($MODE): receive, return, approve and dispose of stock as the pharmacy"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
+      timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @prepare >"$STATE/inventory-prepare.log" 2>&1 || photos_exit=$?
+    # OpenMRS does not receive a batch that has expired, so one of them expires here while it is in the store.
+    # shellcheck disable=SC2016
+    "${COMPOSE[@]}" exec -T db sh -c \
+      'MYSQL_PWD="$MYSQL_PASSWORD" mariadb --user="$MYSQL_USER" --database=openmrs' \
+      2>>"$STATE/database-check.log" <<'SQL' || photos_exit=$?
 UPDATE stockmgmt_stock_batch SET expiration = UTC_DATE() - INTERVAL 5 DAY WHERE batch_no = 'SIN-VENCE';
 SQL
-  SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
-    timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
-  STAGE=beds
-  echo "Runtime smoke ($MODE): register the beds of a ward, admit a patient to one of them and discharge them"
-  SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
-    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/beds.log" 2>&1 || photos_exit=$?
+    SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
+      timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
+  fi
+  if [[ "$PHOTOS_CORE_SUITES" == *' beds '* ]]; then
+    STAGE=beds
+    echo "Runtime smoke ($MODE): register the beds of a ward, admit a patient to one of them and discharge them"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
+      timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/beds.log" 2>&1 || photos_exit=$?
+  fi
   (( photos_exit == 0 ))
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
