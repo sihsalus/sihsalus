@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import {
   chosenIn, clean, createPatient, dialog, field, hoursAgo, json, list, messages, namesOf, openForm, readDone, rest, settle, spa, staffSuite, table,
-  tick, viewports,
+  tick, viewports, type Entry,
 } from './staff';
 
 // The beds of the hospital, from the first one that somebody registers until a patient leaves it.
@@ -14,14 +14,62 @@ const patientsPath = path.join(process.env.SMOKE_STATE!, 'camas-patients.json');
 const app = `${spa}/bed-management`;
 const wards = {
   children: { name: 'Sala Pediátrica', uuid: 'f8775df7-2ff9-443e-93ee-0fde6184db72' },
+  infectious: { name: 'Sala Infectología', uuid: '465a6dd6-3285-4306-99e3-e35fd2c94ede' },
   men: { name: 'Sala Varones Adultos', uuid: 'c46622d7-f43a-4d70-b515-ae871cef08e1' },
   women: { name: 'Sala Mujeres Adultas', uuid: '90e28b33-92b3-4b60-8364-f1e54f5444f4' },
 };
 const visitType = 'e4c8b6d9-7f3a-4e7b-91a2-58b9f6c2d4b5';
-const bedAssignment = '4c9dc097-a49a-464c-839a-612cc54943dc';
+const encounterTypes = {
+  admission: '8993b43c-7878-4e80-9257-1da45e84a904',
+  bedAssignment: '4c9dc097-a49a-464c-839a-612cc54943dc',
+  cancelledRequest: '46ee60b6-8212-4464-a592-d7371e8b3a48',
+  request: '07d73526-c3c4-490e-9b0a-1cd884cc3822',
+};
+const clinicianRole = '240b26f9-dd88-4172-823d-4a8bfeb7841f';
+// The concepts of the branch of the content package that repairs the wards.
+const dispositions = {
+  admit: '9b06581f-0d10-4416-ace6-bcba4403edb0',
+  cancelled: 'a2c1c749-1d7f-441b-b999-b59a57b867af',
+  decision: 'be988a42-b5a0-4f4c-9ed9-d85cd3830e5b',
+  group: 'd70c4009-872c-42f0-b1b3-e147f5b163c9',
+  question: '99b78a3d-b000-446f-a9d5-5bce5a8d17de',
+  requestedWard: '6ce2d166-61cd-413f-b134-cc9e3fc04765',
+  transfer: '41080522-2877-49f3-92a6-d4a53056fae0',
+  transferWard: '623f2d62-387c-4170-849d-8342d7985c24',
+};
+const note = '162169AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 interface Patient { name: string; uuid: string; visit: string }
-const readPatients = (): Record<'admitted' | 'sudden', Patient> => JSON.parse(fs.readFileSync(patientsPath, 'utf8'));
+const readPatients = (): Record<'admitted' | 'before' | 'requested' | 'sudden', Patient> =>
+  JSON.parse(fs.readFileSync(patientsPath, 'utf8'));
+
+/** An encounter as the ward saves it. */
+const attend = (api: APIRequestContext, { uuid, visit }: Patient, encounterType: string, location: string, obs: Entry[] = []) =>
+  json(api, 'encounter', {
+    encounterProviders: [{ encounterRole: clinicianRole, provider: readState().users.soporte.provider }],
+    encounterType, location, obs, patient: uuid, visit,
+  });
+
+/** What the server answers, whatever it is. */
+async function ask(api: APIRequestContext, address: string) {
+  const response = await api.get(`${rest}/${address}`);
+  const text = await response.text();
+  let answer: any;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    answer = clean(text.replace(/<(style|script)[\s\S]*?<\/\1>|<[^>]+>/g, ' ')).slice(0, 900);
+  }
+  return { answer, status: response.status(), type: response.headers()['content-type'] };
+}
+/** Everything that a ward needs to know: what can be decided about a patient, who is expected and who is there. */
+const askForWard = async (api: APIRequestContext, ward: string) => ({
+  admissions: await ask(api, `emrapi/inpatient/admission?currentInpatientLocation=${ward}`),
+  configuration: await ask(api, 'emrapi/configuration?v=custom:(dispositions:ref,dispositionDescriptor:ref,admissionDecisionConcept:ref,' +
+    'denyAdmissionConcept:ref,consultFreeTextCommentsConcept:ref)'),
+  requests: await ask(api, `emrapi/inpatient/request?dispositionType=ADMIT,TRANSFER&dispositionLocation=${ward}&v=custom:(dispositionLocation,` +
+    'dispositionType,disposition,dispositionEncounter:(uuid,encounterDatetime,location:ref),patient:(uuid),dispositionObsGroup,visit:(uuid))'),
+});
 
 interface ServerBed {
   id: number; number: string; patients: string[]; position: string; status: string; tags: string[]; type: string; uuid: string; ward: string;
@@ -65,14 +113,14 @@ const rowsOf = async (page: Page, title: string) =>
   )).map(clean);
 
 /** The ward as its staff sees it. */
-async function openWard(page: Page) {
-  await page.goto(`${spa}/home/ward/${wards.men.uuid}`);
+async function openWard(page: Page, ward = wards.men) {
+  await page.goto(`${spa}/home/ward/${ward.uuid}`);
   await page.getByText('Camas totales').waitFor({ timeout: 90_000 });
   await settle(page);
 }
 const cardOf = (page: Page, number: string) => page.locator(`[id="bed-${number}"]`);
 
-test('prepare the patients', async ({ context }) => {
+test('prepare the patients @published', async ({ context }) => {
   test.setTimeout(420_000);
   const admin = context.request;
   const { location } = await prepareStaff(admin, {
@@ -85,8 +133,91 @@ test('prepare the patients', async ({ context }) => {
     const { uuid: visit } = await json(admin, 'visit', { location, patient: uuid, startDatetime: hoursAgo(3), visitType });
     return { name: `${givenName} Hospitalizada`, uuid, visit };
   };
-  fs.writeFileSync(patientsPath, JSON.stringify({ admitted: await register('Ingresada'), sudden: await register('Repentina') }));
+  fs.writeFileSync(patientsPath, JSON.stringify({
+    admitted: await register('Ingresada'), before: await register('Anterior'), requested: await register('Solicitada'),
+    sudden: await register('Repentina'),
+  }));
   expect(Object.keys(await readBeds(admin)), 'the content brings no beds').toEqual([]);
+});
+
+test('what a ward knows about its patients with the published content @published', async ({ browser }) => {
+  test.setTimeout(420_000);
+  const { before } = readPatients();
+  await asStaff(browser, 'soporte', 'published-content', async ({ api, page, report }) => {
+    report.withoutPatients = await askForWard(api, wards.infectious.uuid);
+    await attend(api, before, encounterTypes.admission, wards.infectious.uuid);
+    report.withPatient = await askForWard(api, wards.infectious.uuid);
+    await openWard(page, wards.infectious);
+    report.page = clean(await page.locator('main').innerText());
+    await shot(page, 'published-content', true);
+  });
+});
+
+test('the ward knows who is in it and who is expected', async ({ browser }) => {
+  test.setTimeout(420_000);
+  const { before, requested } = readPatients();
+  await asStaff(browser, 'soporte', 'requests', async ({ api, page, report }) => {
+    const ward = wards.infectious.uuid;
+    report.loaded = await askForWard(api, ward);
+    const { uuid: hospital } = (await json(api, 'location?tag=Login%20Location&v=default')).results[0];
+    await attend(api, requested, encounterTypes.request, hospital, [{
+      concept: dispositions.group,
+      groupMembers: [
+        { concept: dispositions.question, value: dispositions.admit },
+        { concept: dispositions.requestedWard, value: ward },
+        { concept: note, value: 'Neumonía. Necesita aislamiento.' },
+      ],
+    }]);
+    report.requested = await askForWard(api, ward);
+    await openWard(page, wards.infectious);
+    report.page = clean(await page.locator('main').innerText());
+    await shot(page, 'requests-ward', true);
+    await page.getByRole('button', { name: 'Administrar' }).click();
+    await page.getByRole('button', { name: 'Agregar paciente a hospitalización' }).waitFor();
+    await settle(page);
+    report.panel = clean(await page.locator('body').innerText()).slice(0, 3000);
+    await shot(page, 'requests-panel', true);
+
+    // Somebody of this ward goes to another one, and the request of the other patient does not continue.
+    await attend(api, before, encounterTypes.request, ward, [{
+      concept: dispositions.group,
+      groupMembers: [
+        { concept: dispositions.question, value: dispositions.transfer },
+        { concept: dispositions.transferWard, value: wards.women.uuid },
+        { concept: note, value: 'Ya no necesita aislamiento.' },
+      ],
+    }]);
+    await attend(api, requested, encounterTypes.cancelledRequest, ward, [{ concept: dispositions.decision, value: dispositions.cancelled }]);
+    report.leaving = await askForWard(api, ward);
+    report.receiving = await askForWard(api, wards.women.uuid);
+    await openWard(page, wards.infectious);
+    report.leavingPage = clean(await page.locator('main').innerText());
+    await shot(page, 'requests-leaving', true);
+  });
+});
+
+test('every panel of a patient in the ward opens', async ({ browser }) => {
+  test.setTimeout(600_000);
+  const { before } = readPatients();
+  await asStaff(browser, 'soporte', 'panels', async ({ page, report }) => {
+    for (const device of ['desktop', 'phone'] as const) {
+      await page.setViewportSize(viewports[device]);
+      for (const name of ['Paciente hospitalizado', 'Nota del paciente', 'Transferencias', 'Alta', 'Órdenes', 'Formularios clínicos']) {
+        await openWard(page, wards.infectious);
+        await page.getByRole('button', { name: new RegExp(before.name) }).filter({ visible: true }).first().click();
+        await settle(page);
+        const action = page.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
+        const isOffered = await action.waitFor({ timeout: 8_000 }).then(() => true, () => false);
+        if (isOffered && name !== 'Paciente hospitalizado') {
+          await action.click();
+          await settle(page);
+        }
+        const file = `panel-${device}-${name.normalize('NFD').replace(/[^\w ]/g, '').replace(/ /g, '-').toLowerCase()}`;
+        report[file] = { isOffered, messages: await messages(page), text: clean(await page.locator('body').innerText()).slice(0, 2500) };
+        await shot(page, file, true);
+      }
+    }
+  });
 });
 
 test('whoever does not manage beds cannot open the page', async ({ browser }) => {
@@ -341,7 +472,6 @@ test('a bed that a patient takes while its form is open keeps them', async ({ br
   test.setTimeout(420_000);
   const { sudden } = readPatients();
   await asStaff(browser, 'soporte', 'just-occupied', async ({ admin, page, report }) => {
-    const { users } = readState();
     const { id: freeBed, patients } = (await readBeds(admin))['V-01'];
     // Nobody is in it if the previous test ended well.
     expect.soft(patients).toEqual([]);
@@ -350,10 +480,7 @@ test('a bed that a patient takes while its form is open keeps them', async ({ br
     const form = await openRow(page, 'Camas', 'V-01');
     await list(form, 'Estado').selectOption({ label: 'En aislamiento' });
     const { id } = (await readBeds(admin))['V-01'];
-    const { uuid: encounterUuid } = await json(admin, 'encounter', {
-      encounterDatetime: hoursAgo(1), encounterType: bedAssignment, location: wards.men.uuid, patient: sudden.uuid, visit: sudden.visit,
-      encounterProviders: [{ encounterRole: '240b26f9-dd88-4172-823d-4a8bfeb7841f', provider: users.soporte.provider }],
-    });
+    const { uuid: encounterUuid } = await attend(admin, sudden, encounterTypes.bedAssignment, wards.men.uuid);
     await json(admin, `beds/${id}`, { encounterUuid, patientUuid: sudden.uuid });
     await saveForm(page);
     await openForm(page).getByText('Un paciente acaba de ocupar esta cama').waitFor();

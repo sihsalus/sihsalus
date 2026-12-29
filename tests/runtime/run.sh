@@ -129,6 +129,36 @@ build_inventory_module() {
   } >"$EVIDENCE/inventory-module.txt"
 }
 
+# Only on this branch. The published content lacks what a ward needs, so this brings the files of the branch that adds
+# it. They are loaded over a database that already works and has a patient in a ward, as the servers will do.
+CONTENT_COMMIT=0ab7fbd27ef555777a800c48d49e09a367584d31
+CONTENT_FILES=(concepts/inpatient_disposition_concepts.csv dispositions/dispositions.json)
+load_reviewed_content() {
+  local source="$STATE/content" target="$ROOT/tests/runtime/.content" file
+  git init --quiet "$source"
+  git -C "$source" fetch --quiet --depth 1 https://github.com/sihsalus/sihsalus-content.git "$CONTENT_COMMIT"
+  mkdir -p "$target"
+  for file in "${CONTENT_FILES[@]}"; do
+    git -C "$source" show "$CONTENT_COMMIT:configuration/$file" >"$target/${file##*/}"
+  done
+  chmod 0644 "$target"/*
+  COMPOSE+=(-f tests/runtime/content.yml)
+  "${COMPOSE[@]}" config --format json | python3 -B tests/runtime/fixtures.py validate "$STATE" "$ROOT"
+  "${COMPOSE[@]}" up --detach --no-build --pull never --no-deps backend >"$STATE/content-load.log" 2>&1
+  sleep 30
+  wait_until_ready
+  {
+    echo "commit=$CONTENT_COMMIT"
+    (cd "$target" && sha256sum ./*)
+    # What the backend has really read.
+    "${COMPOSE[@]}" exec -T backend sha256sum "${CONTENT_FILES[@]/#//openmrs/data/configuration/}"
+  } >"$EVIDENCE/content.txt"
+}
+
+wait_until_ready() {
+  timeout 1500s bash -c 'until [[ "$(curl --silent --max-time 10 --output /dev/null --write-out "%{http_code}" http://127.0.0.1/ready)" == 200 ]]; do sleep 10; done'
+}
+
 BACKEND_DIGEST="${BACKEND_DIGEST:?the workflow must resolve a shared immutable backend digest}"
 PROJECT="${COMPOSE_PROJECT_NAME:?synthetic project required}"
 COMPOSE=(docker compose --project-name "$PROJECT" --env-file .env.template -f docker-compose.yml)
@@ -233,9 +263,16 @@ SQL
   fi
   if [[ "$PHOTOS_CORE_SUITES" == *' beds '* ]]; then
     STAGE=beds
+    echo "Runtime smoke ($MODE): admit a patient to a ward with the published content"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
+      timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @published >"$STATE/beds-published.log" 2>&1 || photos_exit=$?
+    STAGE=content
+    echo "Runtime smoke ($MODE): load the dispositions of the ward over the working database"
+    load_reviewed_content
+    STAGE=beds
     echo "Runtime smoke ($MODE): register the beds of a ward, admit a patient to one of them and discharge them"
     SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
-      timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/beds.log" 2>&1 || photos_exit=$?
+      timeout --kill-after=10s 3000s npm --prefix tests/runtime test -- --grep-invert @published >"$STATE/beds.log" 2>&1 || photos_exit=$?
   fi
   (( photos_exit == 0 ))
 fi
@@ -255,7 +292,7 @@ if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
   echo "Runtime smoke ($MODE): read the list of places again after a restart"
   "${COMPOSE[@]}" restart backend >"$STATE/restart.log" 2>&1
   sleep 30
-  timeout 1500s bash -c 'until [[ "$(curl --silent --max-time 10 --output /dev/null --write-out "%{http_code}" http://127.0.0.1/ready)" == 200 ]]; do sleep 10; done'
+  wait_until_ready
   SMOKE_STATE="$STATE" SMOKE_SPEC=registration.spec.ts REGISTRATION_OUTPUT="$EVIDENCE/registration" REGISTRATION_PASS=after-restart \
     timeout --kill-after=10s 600s npm --prefix tests/runtime test -- --grep @address >"$STATE/registration-restart.log" 2>&1 || registration_exit=$?
   (( registration_exit == 0 ))
