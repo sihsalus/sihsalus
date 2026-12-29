@@ -75,6 +75,38 @@ export async function createPatient(api: APIRequestContext, location: string, pe
   return uuid as string;
 }
 
+export interface AttendedPatient { uuid: string; visit: string }
+const clinicianRole = '240b26f9-dd88-4172-823d-4a8bfeb7841f';
+/** An encounter as the pages of the hospital save it, in the visit of the patient and signed by somebody. */
+export const recordEncounter = (
+  api: APIRequestContext, provider: string, { uuid, visit }: AttendedPatient, encounterType: string, location: string, obs: Entry[] = [],
+) => json(api, 'encounter', { encounterProviders: [{ encounterRole: clinicianRole, provider }], encounterType, location, obs, patient: uuid, visit });
+
+export interface ServerBed {
+  id: number; number: string; patients: string[]; position: string; status: string; tags: string[]; type: string; uuid: string; ward: string;
+}
+/** The beds as the server has them, by their number. */
+export async function readBeds(admin: APIRequestContext) {
+  const fields = 'custom:(ward:(uuid,display),bedLayouts:(rowNumber,columnNumber,bedNumber,bedId,bedUuid,status,bedType:(name),' +
+    'bedTagMaps:(uuid,bedTag:(uuid,name)),patients:(uuid)))';
+  const { results } = await json(admin, `admissionLocation?v=${fields}`);
+  const beds: Record<string, ServerBed> = {};
+  for (const { bedLayouts, ward } of results) {
+    for (const bed of bedLayouts.filter((item: any) => item.bedUuid)) {
+      beds[bed.bedNumber] = {
+        id: bed.bedId, number: bed.bedNumber, patients: bed.patients.map(({ uuid }: any) => uuid),
+        position: `${bed.rowNumber}/${bed.columnNumber}`, status: bed.status, tags: bed.bedTagMaps.map((map: any) => map.bedTag.name).sort(),
+        type: bed.bedType?.name, uuid: bed.bedUuid, ward: ward.uuid,
+      };
+    }
+  }
+  return beds;
+}
+export const assignBed = (api: APIRequestContext, bed: ServerBed, patientUuid: string, encounterUuid: string) =>
+  json(api, `beds/${bed.id}`, { encounterUuid, patientUuid });
+export const freeBed = async (api: APIRequestContext, bed: ServerBed, patientUuid: string) =>
+  expect((await api.delete(`${rest}/beds/${bed.id}?patientUuid=${patientUuid}`)).ok(), `${bed.number} is free`).toBeTruthy();
+
 /** A patient as the server has it, with the people who answer for them and the flags of the chart. */
 export async function readPatient(admin: APIRequestContext, search: string) {
   const found = (await json(admin, `patient?q=${encodeURIComponent(search)}&v=custom:(uuid)`)).results;
@@ -163,6 +195,77 @@ export const chosenIn = async (options: Locator) =>
 export async function readDone(page: Page, title: string) {
   await expect.poll(async () => (await messages(page)).join(' · '), { message: title, timeout: 60_000 }).toContain(title);
   return messages(page);
+}
+
+/**
+ * Fills every empty visible control of the clinical form that is open, as a user would, and tells what it did. A number
+ * takes the value of the first pattern that its label matches.
+ */
+export async function fillForm(page: Page, numbers: Array<[RegExp, string]> = []) {
+  const done: string[] = [];
+  const label = (control: Locator) => control.evaluate(node => {
+    const input = node as HTMLInputElement;
+    const text = input.labels?.[0]?.textContent || document.getElementById(input.getAttribute('aria-labelledby')?.split(' ')[0] ?? '')?.textContent;
+    return (text || input.closest('.cds--form-item, .cds--list-box__wrapper')?.textContent || input.id).trim().slice(0, 120);
+  });
+  const step = async (control: Locator, action: (name: string) => Promise<string | undefined>) => {
+    const name = await label(control).catch(() => '?');
+    try {
+      const value = await action(name);
+      if (value) done.push(`${name}: ${value}`);
+    } catch (error) {
+      done.push(`${name}: NO SE PUDO ${String(error).slice(0, 160)}`);
+      await page.keyboard.press('Escape');
+    }
+  };
+  const form = page.locator('form').filter({ has: page.locator('.cds--accordion, [class*=section]') }).last();
+  // Choices first: they can reveal further fields.
+  for (const control of await form.locator('button[role=combobox]:visible, .cds--dropdown button:visible').all()) {
+    await step(control, async () => {
+      if (!/elija|seleccione|choose/i.test(await control.innerText())) return undefined;
+      await control.click({ timeout: 5000 });
+      const options = page.getByRole('option').filter({ visible: true });
+      const texts = (await options.allInnerTexts()).map(text => text.trim());
+      const choice = texts.findIndex(text => text && !/elija|seleccione|choose/i.test(text));
+      await options.nth(choice).click({ timeout: 5000 });
+      return texts[choice];
+    });
+  }
+  for (const control of await form.locator('input[role=combobox]:visible').all()) {
+    await step(control, async () => {
+      if (await control.inputValue()) return undefined;
+      await control.click({ timeout: 5000 });
+      await page.waitForTimeout(1500);
+      const option = page.getByRole('option').filter({ visible: true }).first();
+      const text = await option.innerText({ timeout: 5000 });
+      await option.click({ timeout: 5000 });
+      return text;
+    });
+  }
+  for (const group of await form.locator('fieldset:has(input[type=radio]):visible').all()) {
+    if (await group.locator('input[type=radio]:checked').count()) continue;
+    await step(group, async () => {
+      const option = group.locator('label.cds--radio-button__label').last();
+      await option.click({ timeout: 5000 });
+      return option.innerText();
+    });
+  }
+  for (const control of await form.locator('input[type=number]:visible').all()) {
+    await step(control, async name => {
+      if (await control.inputValue() || !(await control.isEditable())) return undefined;
+      const value = numbers.find(([pattern]) => pattern.test(name))?.[1] ?? '1';
+      await control.fill(value, { timeout: 5000 });
+      return value;
+    });
+  }
+  for (const control of await form.locator('textarea:visible, input[type=text]:not([role=combobox]):visible').all()) {
+    await step(control, async () => {
+      if (await control.inputValue() || !(await control.isEditable())) return undefined;
+      await control.fill('Prueba sintética', { timeout: 5000 });
+      return 'texto';
+    });
+  }
+  return done;
 }
 
 export const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });

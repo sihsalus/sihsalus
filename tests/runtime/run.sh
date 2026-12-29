@@ -106,8 +106,9 @@ SQL
   echo 'audit=app-account-no-global-privileges,row-binlog,triggers-and-validations-passed' >>"$EVIDENCE/health.log"
 }
 
-# What this core has to prove now, among photos, services, inventory and beds. The others passed with the same pages.
-PHOTOS_CORE_SUITES=' beds '
+# What this core has to prove now, among photos, services, inventory, beds and ward. The others passed with the same
+# pages. The ward goes after the beds, which start from a hospital without any.
+PHOTOS_CORE_SUITES=' beds ward '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
@@ -131,8 +132,9 @@ build_inventory_module() {
 
 # Only on this branch. The published content lacks what a ward needs, so this brings the files of the branch that adds
 # it. They are loaded over a database that already works and has a patient in a ward, as the servers will do.
-CONTENT_COMMIT=0ab7fbd27ef555777a800c48d49e09a367584d31
-CONTENT_FILES=(concepts/inpatient_disposition_concepts.csv dispositions/dispositions.json)
+CONTENT_COMMIT=6517e31d1b0d6dfe2009f81ff6b6d632274303a1
+CONTENT_FILES=(concepts/inpatient_disposition_concepts.csv dispositions/dispositions.json encountertypes/encountertypes.csv
+  metadatatermmappings/metadatatermmappings-core-sihsalus.csv)
 load_reviewed_content() {
   local source="$STATE/content" target="$ROOT/tests/runtime/.content" file
   git init --quiet "$source"
@@ -263,16 +265,22 @@ SQL
   fi
   if [[ "$PHOTOS_CORE_SUITES" == *' beds '* ]]; then
     STAGE=beds
+    echo "Runtime smoke ($MODE): register the beds of a ward, change them and remove them"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
+      timeout --kill-after=10s 1800s npm --prefix tests/runtime test >"$STATE/beds.log" 2>&1 || photos_exit=$?
+  fi
+  if [[ "$PHOTOS_CORE_SUITES" == *' ward '* ]]; then
+    STAGE=ward
     echo "Runtime smoke ($MODE): admit a patient to a ward with the published content"
-    SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
-      timeout --kill-after=10s 900s npm --prefix tests/runtime test -- --grep @published >"$STATE/beds-published.log" 2>&1 || photos_exit=$?
+    SMOKE_STATE="$STATE" SMOKE_SPEC=ward.spec.ts WARD_OUTPUT="$EVIDENCE/ward" \
+      timeout --kill-after=10s 1200s npm --prefix tests/runtime test -- --grep @published >"$STATE/ward-published.log" 2>&1 || photos_exit=$?
     STAGE=content
-    echo "Runtime smoke ($MODE): load the dispositions of the ward over the working database"
+    echo "Runtime smoke ($MODE): load what the ward needs over the working database"
     load_reviewed_content
-    STAGE=beds
-    echo "Runtime smoke ($MODE): register the beds of a ward, admit a patient to one of them and discharge them"
-    SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
-      timeout --kill-after=10s 3000s npm --prefix tests/runtime test -- --grep-invert @published >"$STATE/beds.log" 2>&1 || photos_exit=$?
+    STAGE=ward
+    echo "Runtime smoke ($MODE): admit, move, attend and discharge patients as the nurse of a ward"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=ward.spec.ts WARD_OUTPUT="$EVIDENCE/ward" \
+      timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @published >"$STATE/ward.log" 2>&1 || photos_exit=$?
   fi
   (( photos_exit == 0 ))
 fi

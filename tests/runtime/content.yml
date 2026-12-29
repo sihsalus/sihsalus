@@ -1,7 +1,9 @@
-# Only for the beds suite: the backend starts with two files of the content package that are still in review. run.sh
-# brings them from their branch. Everything else in the image stays as it was published.
+# Only for the ward suite: the backend starts again with four files of the content package that are still in review.
+# run.sh brings them from their branch. Everything else in the image stays as it was published.
 services:
   backend:
     volumes:
       - ./tests/runtime/.content/inpatient_disposition_concepts.csv:/openmrs/distribution/openmrs_config/concepts/inpatient_disposition_concepts.csv:ro
       - ./tests/runtime/.content/dispositions.json:/openmrs/distribution/openmrs_config/dispositions/dispositions.json:ro
+      - ./tests/runtime/.content/encountertypes.csv:/openmrs/distribution/openmrs_config/encountertypes/encountertypes.csv:ro
+      - ./tests/runtime/.content/metadatatermmappings-core-sihsalus.csv:/openmrs/distribution/openmrs_config/metadatatermmappings/metadatatermmappings-core-sihsalus.csv:ro
