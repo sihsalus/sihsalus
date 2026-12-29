@@ -53,6 +53,10 @@ el error de transporte. Cuando Initializer rechaza una fila CSV, consulta
 `initializer-error.log` para encontrar la excepción y sus causas, incluso si
 la tabla de esa fila desplazó el primer error de `services.log`.
 
+Si la prueba falla, `gateway-problems.log` conserva las últimas 500 líneas en las
+que el gateway respondió 502, 503 o 504, o avisó de un error, aunque ya no estén
+en `services.log`. Sirve para saber qué petición quedó sin atender y cuándo.
+
 `module-startup.log` conserva hasta 128 eventos de los callbacks de Core previos
 al primer CSV rechazado, con la hora y el identificador del módulo. Incluye
 también el primer aviso o error de arranque emitido por `ModuleFactory`,

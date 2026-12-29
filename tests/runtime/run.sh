@@ -30,6 +30,11 @@ cleanup() {
   trap - EXIT INT TERM
   if "$STARTED"; then
     timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --timestamps --tail 500 >"$STATE/services.log" 2>&1 || true
+    if (( result != 0 )); then
+      # The tail of the gateway may no longer have the requests that the backend did not serve.
+      timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --no-log-prefix --timestamps gateway 2>/dev/null \
+        | grep -E '" 50[234] |\[(warn|error|crit|alert|emerg)\]' | tail -n 500 >"$STATE/gateway-problems.log" || true
+    fi
     if [[ "$STAGE" == complete ]] || { (( result != 0 )) && [[ "$STAGE" == bootstrap || "$STAGE" == health ]]; }; then
       # The service tail may no longer contain module callbacks or the first CSV error.
       timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --no-log-prefix backend 2>/dev/null \
