@@ -33,6 +33,9 @@ export interface StaffSession {
 }
 
 export const clean = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** The server keeps `&`, `<` and `>` escaped in everything it saves. The application gives them back when it reads them. */
+export const asWritten = (text: string) =>
+  text.replace(/&(amp|gt|lt);/g, (_found, name: string) => ({ amp: '&', gt: '>', lt: '<' })[name]!);
 export const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace('Z', '+0000');
 /** What the server's modules ask for without ever creating it. */
 const neverCreated = ['Delete Cashier Bills'];

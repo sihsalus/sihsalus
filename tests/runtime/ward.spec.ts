@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  assignBed, clean, createPatient, dialog, field, fillForm, hoursAgo, json, messages, openForm, readBeds, readDone, recordEncounter, settle, spa,
+  assignBed, asWritten, clean, createPatient, dialog, field, fillForm, hoursAgo, json, messages, openForm, readBeds, readDone, recordEncounter, settle, spa,
   staffSuite, tick, viewports, type AttendedPatient, type Entry,
 } from './staff';
 
@@ -99,7 +99,7 @@ async function readEncounters(admin: APIRequestContext, { uuid }: Patient): Prom
     place: encounter.location?.uuid,
     type: encounter.encounterType.uuid,
     values: encounter.obs.flatMap((obs: any) => obs.groupMembers?.length ? obs.groupMembers : [obs])
-      .map(({ value }: any) => String(value?.uuid ?? value)),
+      .map(({ value }: any) => asWritten(String(value?.uuid ?? value))),
     visit: encounter.visit?.uuid,
   }));
 }
@@ -349,7 +349,7 @@ test('a note is written, corrected and deleted', async ({ browser }) => {
   const { attended } = readPatients();
   await asStaff(browser, 'enfermera', 'notes', async ({ admin, page, report }) => {
     const first = 'Pasó la noche sin fiebre & comió bien.';
-    const corrected = 'Pasó la noche con 38 °C & comió poco.';
+    const corrected = 'Pasó la noche con SatO2 < 92 % & comió poco.';
     const readNotes = async () => (await readEncountersOf(admin, attended, encounterTypes.note)).flatMap(({ values }) => values);
     const written = (text: string) => page.getByRole('listitem').filter({ hasText: text }).filter({ visible: true }).last();
     const chooseFromMenu = async (text: string, option: string) => {
@@ -524,10 +524,14 @@ test('a request goes to another ward and is cancelled there with its reason', as
 });
 
 // The mapping of the content package that says which encounter admits a patient.
-const takeAsAdmission = (admin: APIRequestContext, encounterType: string) =>
-  json(admin, 'metadatamapping/termmapping/3045d8ee-9886-41d3-ac85-1b348732c68f', {
+async function takeAsAdmission(admin: APIRequestContext, encounterType: string) {
+  // EMRAPI may have created the mapping before the content was read, and then it has another uuid.
+  const { results } = await json(admin, 'metadatamapping/termmapping?code=emr.admissionEncounterType&v=default');
+  expect(results).toHaveLength(1);
+  await json(admin, `metadatamapping/termmapping/${results[0].uuid}`, {
     metadataClass: 'org.openmrs.EncounterType', metadataUuid: encounterType,
   });
+}
 
 test('a clinical form is filled on the ward, and the patient stays on it', async ({ browser }) => {
   test.setTimeout(600_000);
@@ -751,7 +755,7 @@ test('a child is admitted with the adult who comes with them', async ({ browser 
     const visit = await readOpenVisit(admin, child);
     expect(visit).toMatchObject({ location: { uuid: services.hospitalization.uuid }, visitType: { uuid: visitTypes.hospitalization } });
     const companion = visit.attributes.find(({ attributeType }: any) => attributeType.uuid === companionAttribute)?.value;
-    expect((await json(admin, `person/${companion}?v=custom:(display)`)).display).toContain('Apoderada Hospitalizada');
+    expect(clean((await json(admin, `person/${companion}?v=custom:(display)`)).display)).toContain('Apoderada Hospitalizada');
 
     // The panel that asked for the visit goes on without asking for the child again.
     await waitForAdmission(page, 'Ingresar a esta sala');
@@ -802,7 +806,22 @@ test('nobody leaves a ward with something half written without being asked', asy
     await openPatient(page, attended, 'Notas');
     await field(openForm(page), 'Nota').fill('Nota a medias');
 
+    // What the browser and the application believe, before and after going back.
+    await page.evaluate(() => {
+      const seen: string[] = ((window as any).seenRoutes = []);
+      for (const name of ['popstate', 'single-spa:before-routing-event', 'openmrs:before-page-changed', 'single-spa:routing-event']) {
+        // The router of the application keeps for later whatever is added in the usual way.
+        EventTarget.prototype.addEventListener.call(window, name, event => {
+          const { newUrl, oldUrl } = (event as CustomEvent).detail ?? {};
+          seen.push([name, oldUrl, newUrl ?? location.href].filter(Boolean).join(' '));
+        });
+      }
+    });
+    const readRoute = () => page.evaluate(() => ({ entries: history.length, path: location.pathname, seen: (window as any).seenRoutes }));
+    report.beforeGoingBack = await readRoute();
     await page.evaluate(() => history.back());
+    await page.waitForTimeout(3000);
+    report.afterGoingBack = await readRoute();
     const question = dialog(page).filter({ hasText: 'Cerrar espacios de trabajo' });
     await question.waitFor();
     report.question = clean(await question.innerText());
