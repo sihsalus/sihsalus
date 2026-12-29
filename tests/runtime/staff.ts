@@ -311,6 +311,18 @@ export async function inspectLayout(page: Page, rootSelector = 'main') {
           ['auto', 'scroll'].includes(getComputedStyle(node).overflowX) && !node.querySelector('table') &&
           !node.closest('table, pre, textarea, input, [role=tablist]') && !node.matches('textarea, input'))
         .map(node => `${node.tagName} ${String(node.className).slice(0, 80)} ${node.scrollWidth}/${node.clientWidth}`).slice(0, 10),
+      // What can be pressed but stays behind the edge of a box that hides what does not fit and cannot be moved.
+      cutControls: controls.filter(node => {
+        const box = node.getBoundingClientRect();
+        if (box.width <= 1 || box.height <= 1) return false;
+        for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+          const { overflowX } = getComputedStyle(parent);
+          if (['auto', 'scroll'].includes(overflowX)) return false;
+          const edge = parent.getBoundingClientRect();
+          if (['hidden', 'clip'].includes(overflowX) && edge.width > 1 && (box.right > edge.right + 2 || box.left < edge.left - 2)) return true;
+        }
+        return false;
+      }).map(node => `${node.tagName} ${nameOf(node)}`.slice(0, 100)).slice(0, 10),
       unnamed: controls.filter(node => !nameOf(node)).map(node => `${node.tagName} ${node.id} ${node.className}`).slice(0, 10),
       smallTargets: controls
         .map(node => ({ box: (node.closest('label') ?? node).getBoundingClientRect(), text: nameOf(node) }))
@@ -442,6 +454,7 @@ export function staffSuite(name: string, output: string) {
       await shot(page, `${file}-${device}`, true);
       expect.soft(entry.overflow, `${file} ${device}: page overflow`).toBeLessThanOrEqual(1);
       expect.soft(entry.outside, `${file} ${device}: content outside the page`).toEqual([]);
+      expect.soft(entry.cutControls, `${file} ${device}: controls behind an edge`).toEqual([]);
       expect.soft(entry.unnamed, `${file} ${device}: controls without a name`).toEqual([]);
     }
     await page.setViewportSize(viewports.desktop);
