@@ -106,9 +106,9 @@ SQL
   echo 'audit=app-account-no-global-privileges,row-binlog,triggers-and-validations-passed' >>"$EVIDENCE/health.log"
 }
 
-# What this core has to prove now, among photos, services, inventory, billing, beds and ward. The others passed with the
-# same pages. The ward goes after the beds, which start from a hospital without any.
-PHOTOS_CORE_SUITES=' ward '
+# What this core has to prove now, among photos, services, inventory, billing, shifts, administration, beds and ward.
+# The others passed with the same pages. The ward goes after the beds, which start from a hospital without any.
+PHOTOS_CORE_SUITES=' shifts administration '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
@@ -268,6 +268,18 @@ SQL
     echo "Runtime smoke ($MODE): set the prices, make a bill, change it, charge it and print it as the cash desk"
     SMOKE_STATE="$STATE" SMOKE_SPEC=billing.spec.ts BILLING_OUTPUT="$EVIDENCE/billing" \
       timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/billing.log" 2>&1 || photos_exit=$?
+  fi
+  if [[ "$PHOTOS_CORE_SUITES" == *' shifts '* ]]; then
+    STAGE=shifts
+    echo "Runtime smoke ($MODE): program, publish, print and change the shifts of the staff"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=shifts.spec.ts SHIFTS_OUTPUT="$EVIDENCE/shifts" \
+      timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/shifts.log" 2>&1 || photos_exit=$?
+  fi
+  if [[ "$PHOTOS_CORE_SUITES" == *' administration '* ]]; then
+    STAGE=administration
+    echo "Runtime smoke ($MODE): look at the pages that administer the system"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=administration.spec.ts ADMINISTRATION_OUTPUT="$EVIDENCE/administration" \
+      timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/administration.log" 2>&1 || photos_exit=$?
   fi
   if [[ "$PHOTOS_CORE_SUITES" == *' beds '* ]]; then
     STAGE=beds
