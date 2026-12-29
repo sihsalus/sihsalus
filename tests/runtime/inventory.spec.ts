@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  clean, createPatient, dialog, hoursAgo, json, messages, readPrinted, rest, rowWith, settle, spa, staffSuite, typeDate, type Entry,
+  chosenIn, clean, createPatient, dialog, field, hoursAgo, json, list, messages, namesOf, openForm, readDone, readPrinted, rest, rowWith,
+  settle, spa, staffSuite, table, tick, typeDate, type Entry,
 } from './staff';
 
 // The inventory as the staff of a pharmacy: what they see, what they register and who approves it.
@@ -88,15 +89,6 @@ const giveScope = (
 const scopesOf = async (admin: APIRequestContext, userUuid: string) =>
   (await json(admin, 'stockmanagement/userrolescope?v=default&limit=50')).results.filter((scope: any) => scope.userUuid === userUuid);
 
-/** The form that is open beside its list. */
-const openForm = (page: Page) => page.locator('form').filter({ visible: true }).last();
-const field = (form: Locator, label: string) => form.getByRole('textbox', { name: label, exact: true });
-const list = (form: Locator, label: string) => form.getByRole('combobox', { name: label, exact: true });
-/** Boxes and circles are pressed on their text. */
-const tick = (form: Locator, text: string) => form.locator('label').filter({ hasText: text }).last().click();
-const chosenIn = async (options: Locator) =>
-  clean(await options.evaluate((element: HTMLSelectElement) => element.selectedOptions[0]?.text ?? ''));
-
 /** Chooses the first option like that of a list, and says how many options it offers. */
 async function pick(options: Locator, wanted: RegExp) {
   const read = async () => (await options.locator('option').allInnerTexts()).map(clean);
@@ -120,22 +112,9 @@ async function find(page: Page, picker: Locator, typed: string) {
   return { chosen, offered };
 }
 
-/** Waits for the notice that says that something was done. */
-async function readDone(page: Page, title: string) {
-  await expect.poll(async () => (await messages(page)).join(' · '), { message: title, timeout: 60_000 }).toContain(title);
-  return messages(page);
-}
-
-const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });
 /** The row of a batch. Its cells are glued to each other, so the number is looked for in one of them. */
 const rowOfBatch = (page: Page, batchNo: string) =>
   page.getByRole('row').filter({ has: page.getByRole('cell', { name: batchNo, exact: true }) }).filter({ visible: true }).first();
-/** What the first column with a name says in every row in sight. */
-const namesOf = async (page: Page, name: string, column = 0) =>
-  // All the rows at once: they may change while they are read.
-  (await table(page, name).locator('tbody > tr').filter({ visible: true }).evaluateAll(
-    (rows, position) => rows.map(row => (row.querySelectorAll('td')[position] as HTMLElement | undefined)?.innerText ?? ''), column,
-  )).map(clean);
 const openPage = async (page: Page, address: string, title: string) => {
   await page.goto(`${app}/${address}`);
   await page.getByRole('heading', { name: title, exact: true }).first().waitFor({ timeout: 90_000 });

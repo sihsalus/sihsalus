@@ -150,6 +150,29 @@ export async function settle(page: Page) {
 /** The dialog that is open. */
 export const dialog = (page: Page) => page.locator('.cds--modal-container').filter({ visible: true });
 
+/** The form that is open beside its list. */
+export const openForm = (page: Page) => page.locator('form').filter({ visible: true }).last();
+export const field = (form: Locator, label: string) => form.getByRole('textbox', { name: label, exact: true });
+export const list = (form: Locator, label: string) => form.getByRole('combobox', { name: label, exact: true });
+/** Boxes and circles are pressed on their text. */
+export const tick = (form: Locator, text: string) => form.locator('label').filter({ hasText: text }).last().click();
+export const chosenIn = async (options: Locator) =>
+  clean(await options.evaluate((element: HTMLSelectElement) => element.selectedOptions[0]?.text ?? ''));
+
+/** Waits for the notice that says that something was done. */
+export async function readDone(page: Page, title: string) {
+  await expect.poll(async () => (await messages(page)).join(' · '), { message: title, timeout: 60_000 }).toContain(title);
+  return messages(page);
+}
+
+export const table = (page: Page, name: string) => page.getByRole('table', { name, exact: true });
+/** What the first column with a name says in every row in sight. */
+export const namesOf = async (page: Page, name: string, column = 0) =>
+  // All the rows at once: they may change while they are read.
+  (await table(page, name).locator('tbody > tr').filter({ visible: true }).evaluateAll(
+    (rows, position) => rows.map(row => (row.querySelectorAll('td')[position] as HTMLElement | undefined)?.innerText ?? ''), column,
+  )).map(clean);
+
 /** What leaves the screen, has no name, is cut or is hard to press at the current width. */
 export async function inspectLayout(page: Page, rootSelector = 'main') {
   return page.evaluate(selector => {

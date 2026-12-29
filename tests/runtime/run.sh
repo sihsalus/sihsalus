@@ -228,6 +228,10 @@ UPDATE stockmgmt_stock_batch SET expiration = UTC_DATE() - INTERVAL 5 DAY WHERE 
 SQL
   SMOKE_STATE="$STATE" SMOKE_SPEC=inventory.spec.ts INVENTORY_OUTPUT="$EVIDENCE/inventory" \
     timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- --grep-invert @prepare >"$STATE/inventory.log" 2>&1 || photos_exit=$?
+  STAGE=beds
+  echo "Runtime smoke ($MODE): register the beds of a ward, admit a patient to one of them and discharge them"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=beds.spec.ts BEDS_OUTPUT="$EVIDENCE/beds" \
+    timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/beds.log" 2>&1 || photos_exit=$?
   (( photos_exit == 0 ))
 fi
 if [[ "${SMOKE_REGISTRATION:-false}" == true && "$MODE" == local ]]; then
