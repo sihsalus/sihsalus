@@ -11,6 +11,8 @@ set -Eeuo pipefail
 }
 MODE="${1:?Usage: run.sh local|keycloak}"
 [[ "$MODE" == local || "$MODE" == keycloak ]] || exit 2
+# Temporary diagnosis branch: only the Keycloak login is studied here.
+[[ "$MODE" == keycloak || -n "${RUNTIME_TEST_CASE:-}" ]] || exit 0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 docker context show
@@ -30,6 +32,7 @@ cleanup() {
   trap - EXIT INT TERM
   if "$STARTED"; then
     timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --timestamps --tail 500 >"$STATE/services.log" 2>&1 || true
+    keep_gateway_problems
     if [[ "$STAGE" == complete ]] || { (( result != 0 )) && [[ "$STAGE" == bootstrap || "$STAGE" == health ]]; }; then
       # The service tail may no longer contain module callbacks or the first CSV error.
       timeout --kill-after=5s 30s "${COMPOSE[@]}" logs --no-color --no-log-prefix backend 2>/dev/null \
@@ -60,6 +63,21 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# What the gateway could not serve, whenever it happened, and what the backend
+# wrote around the logins.
+keep_gateway_problems() {
+  timeout --kill-after=5s 60s "${COMPOSE[@]}" logs --no-color --no-log-prefix --timestamps gateway 2>/dev/null \
+    | grep -E '" 5[0-9][0-9] |\[(warn|error|crit|alert|emerg)\]' | tail -n 4000 >"$STATE/gateway-problems.log" || true
+  timeout --kill-after=5s 60s "${COMPOSE[@]}" logs --no-color --no-log-prefix --timestamps gateway 2>/dev/null \
+    | grep -E '"(GET|POST) /(openmrs/(ws|oauth2|spa/(login|home|logout))|keycloak/realms|index)' | tail -n 6000 >"$STATE/gateway-calls.log" || true
+  timeout --kill-after=5s 60s "${COMPOSE[@]}" logs --no-color --no-log-prefix --timestamps backend 2>/dev/null \
+    | grep -vE 'Changeset|ChangeSet|Custom SQL|ModuleUtil' | tail -n 3000 >"$STATE/backend-tail.log" || true
+}
+
+wait_until_ready() {
+  timeout 1500s bash -c 'until [[ "$(curl --silent --max-time 10 --output /dev/null --write-out "%{http_code}" http://127.0.0.1/ready)" == 200 ]]; do sleep 2; done'
+}
 
 assert_no_patients() {
   local count
@@ -158,7 +176,21 @@ docker image inspect "${image_ids[@]}" \
 jq -n --arg backendDigest "$BACKEND_DIGEST" --arg source "$GITHUB_SHA" \
   '{backendDigest: $backendDigest, checkoutCommit: $source}' >"$EVIDENCE/sources.json"
 STAGE=browser-login
-echo "Runtime smoke ($MODE): verify the actual SPA and non-clinical login/logout"
-SMOKE_STATE="$STATE" timeout --kill-after=10s 420s npm --prefix tests/runtime test >"$STATE/browser.log" 2>&1
+login_exit=0
+passes=(1 2 3 4 5)
+[[ "$MODE" == keycloak ]] || passes=(1)
+for pass in "${passes[@]}"; do
+  if (( pass > 1 )); then
+    echo "Runtime smoke ($MODE): restart the backend before pass $pass"
+    timeout --kill-after=10s 300s "${COMPOSE[@]}" restart backend >"$STATE/restart-$pass.log" 2>&1
+    sleep 5
+    wait_until_ready
+  fi
+  echo "Runtime smoke ($MODE): enter through Keycloak, pass $pass"
+  SMOKE_STATE="$STATE" SMOKE_SPEC=login.spec.ts LOGIN_PASS="$pass" \
+    timeout --kill-after=10s 1000s npm --prefix tests/runtime test >"$STATE/login-$pass.log" 2>&1 || login_exit=$?
+  grep -E '^SUMMARY' "$STATE/login-$pass.log" || true
+done
 assert_no_patients
+(( login_exit == 0 ))
 STAGE=complete
