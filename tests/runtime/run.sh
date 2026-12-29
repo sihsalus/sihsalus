@@ -177,7 +177,7 @@ jq -n --arg backendDigest "$BACKEND_DIGEST" --arg source "$GITHUB_SHA" \
   '{backendDigest: $backendDigest, checkoutCommit: $source}' >"$EVIDENCE/sources.json"
 STAGE=browser-login
 login_exit=0
-passes=(1 2 3 4 5)
+passes=(1 2 3)
 [[ "$MODE" == keycloak ]] || passes=(1)
 for pass in "${passes[@]}"; do
   if (( pass > 1 )); then
@@ -188,7 +188,7 @@ for pass in "${passes[@]}"; do
   fi
   echo "Runtime smoke ($MODE): enter through Keycloak, pass $pass"
   SMOKE_STATE="$STATE" SMOKE_SPEC=login.spec.ts LOGIN_PASS="$pass" \
-    timeout --kill-after=10s 1000s npm --prefix tests/runtime test >"$STATE/login-$pass.log" 2>&1 || login_exit=$?
+    timeout --kill-after=10s 1600s npm --prefix tests/runtime test >"$STATE/login-$pass.log" 2>&1 || login_exit=$?
   grep -E '^SUMMARY' "$STATE/login-$pass.log" || true
 done
 assert_no_patients

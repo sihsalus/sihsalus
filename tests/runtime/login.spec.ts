@@ -49,6 +49,7 @@ async function enter(browser: Browser, name: string, isFirst: boolean) {
 
   let entered = false;
   let banner = false;
+  let chosePlace = false;
   try {
     if (isFirst) calls.push(`${at()} anonymous session ${(await context.request.get('/openmrs/ws/rest/v1/session')).status()}`);
     await page.goto('/openmrs/spa/login');
@@ -67,6 +68,7 @@ async function enter(browser: Browser, name: string, isFirst: boolean) {
       const id = await place.getAttribute('id', { timeout: 5_000 });
       await page.locator(`label[for=${JSON.stringify(id)}]`).click();
       await page.locator('form [type="submit"]').click();
+      chosePlace = true;
       await page.waitForURL(homeUrl, { timeout: 30_000 });
     });
     entered = true;
@@ -80,20 +82,30 @@ async function enter(browser: Browser, name: string, isFirst: boolean) {
     errors.push(`${at()} test ${String(error).slice(0, 300)}`);
   }
   await page.waitForTimeout(1_000);
+  // The daily check only ever failed in the login that has to choose a place, so the next one has to as well.
+  const current = await context.request
+    .get('/openmrs/ws/rest/v1/session')
+    .then((response) => response.json())
+    .catch(() => undefined);
+  const forgotten = current?.user?.uuid
+    ? (
+        await context.request.post(`/openmrs/ws/rest/v1/user/${current.user.uuid}`, { data: { userProperties: {} } })
+      ).status()
+    : 'no user';
   const isGood = entered && banner && !refused.length && !errors.some((text) => !text.includes(' console '));
   console.log(
-    `LOGIN ${JSON.stringify({ name, startedAt: new Date(started).toISOString(), isGood, entered, banner, took: at(), refused, errors: isGood ? errors.length : errors, calls: isGood && !isFirst ? calls.length : calls })}`,
+    `LOGIN ${JSON.stringify({ name, startedAt: new Date(started).toISOString(), isGood: isGood ? 'yes' : 'no', entered: entered ? 'yes' : 'no', banner: banner ? 'yes' : 'no', chosePlace: chosePlace ? 'yes' : 'no', forgotten, took: at(), refused, errors: isGood ? errors.length : errors, calls: isGood && !isFirst ? calls.length : calls })}`,
   );
   await context.close();
   return isGood;
 }
 
 test('entering through Keycloak', async ({ browser }) => {
-  test.setTimeout(900_000);
-  const results: Record<string, boolean> = {};
-  for (let turn = 1; turn <= 10; turn++) {
+  test.setTimeout(1_500_000);
+  const results: Record<string, string> = {};
+  for (let turn = 1; turn <= 25; turn++) {
     const name = `${pass}.${turn}`;
-    results[name] = await enter(browser, name, turn === 1);
+    results[name] = (await enter(browser, name, turn === 1)) ? 'good' : 'bad';
   }
   console.log(`SUMMARY ${JSON.stringify(results)}`);
 });
