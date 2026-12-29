@@ -108,7 +108,7 @@ SQL
 
 # What this core has to prove now, among photos, services, inventory, billing, shifts, administration, beds and ward.
 # The others passed with the same pages. The ward goes after the beds, which start from a hospital without any.
-PHOTOS_CORE_SUITES=' shifts administration '
+PHOTOS_CORE_SUITES=' administration '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.

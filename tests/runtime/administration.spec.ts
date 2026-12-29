@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { clean, createPatient, fixture, messages, readDone, rest, settle, spa, staffSuite, viewports } from './staff';
+import {
+  clean, createPatient, daysAgo, dialog, fixture, json, messages, openAdminSession, readAll, readDone, rest, settle, spa, staffSuite, typeDate, viewports,
+} from './staff';
 
 // The pages that support uses to administer the system. Everybody is invented and the environment is destroyed afterwards.
 const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('administracion', process.env.ADMINISTRATION_OUTPUT!);
@@ -23,6 +27,7 @@ async function openPage(page: Page, { address, title }: { address: string; title
   await page.getByText(title, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
   await settle(page);
 }
+const readSaved = (file: string) => JSON.parse(fs.readFileSync(path.join(process.env.ADMINISTRATION_OUTPUT!, `${file}.json`), 'utf8'));
 const pageOf = (address: string) => pages.find(page => page.address === address)!;
 const readRows = async (page: Page) => (await page.locator('main tbody > tr, #single-spa-application tbody > tr, tbody > tr')
   .filter({ visible: true }).allInnerTexts()).map(clean);
@@ -32,9 +37,26 @@ test('prepare who administers', async ({ context }) => {
   const { location } = await prepareStaff(context.request, {
     clave: ['SIHSALUS Login', 'Provider', 'Enfermera'], enfermera: ['SIHSALUS Login', 'Provider', 'Enfermera'], soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
   });
-  for (const [gender, givenName] of [['F', 'Celinda'], ['F', 'Maruja'], ['M', 'Teodoro']]) {
-    await createPatient(context.request, location, { birthdate: '1990-04-12', gender }, { familyName: 'Cohorte', familyName2: 'Prueba', givenName });
+  const born = new Date(Date.now() - 20 * 86_400_000).toISOString().slice(0, 10);
+  const patients: Record<string, string> = {};
+  for (const [gender, givenName, birthdate] of [
+    ['F', 'Celinda', '1990-04-12'], ['F', 'Maruja', '1991-08-05'], ['M', 'Teodoro', '1990-04-12'], ['F', 'Nilda', born],
+  ]) {
+    patients[givenName] = await createPatient(context.request, location, { birthdate, gender }, { familyName: 'Cohorte', familyName2: 'Prueba', givenName });
   }
+  // Two people in the same programme, each one in a place, and one of them attended today.
+  const [programme] = (await json(context.request, 'program?v=custom:(uuid,display)')).results;
+  const places = (await json(context.request, 'location?v=custom:(uuid,display)&limit=100')).results;
+  const other = places.find((place: { uuid: string }) => place.uuid !== location);
+  const dateEnrolled = new Date(Date.now() - 86_400_000).toISOString().replace('Z', '+0000');
+  await json(context.request, 'programenrollment', { patient: patients.Celinda, program: programme.uuid, dateEnrolled, location });
+  await json(context.request, 'programenrollment', { patient: patients.Maruja, program: programme.uuid, dateEnrolled, location: other.uuid });
+  const types = await readAll(context.request, 'encountertype');
+  const type = [...types.keys()].find(name => /consulta externa/i.test(name)) ?? [...types.keys()][0];
+  await json(context.request, 'encounter', {
+    patient: patients.Celinda, encounterType: types.get(type), location, encounterDatetime: new Date(Date.now() - 60_000).toISOString().replace('Z', '+0000'),
+  });
+  save('cohort-data', { other: other.display, place: places.find((place: { uuid: string }) => place.uuid === location)?.display, programme: programme.display, type });
 });
 
 for (const item of pages) {
@@ -90,21 +112,183 @@ test('the forms are found by their name', async ({ browser }) => {
   });
 });
 
-test('a cohort is searched by sex, and the results are seen on a phone', async ({ browser }) => {
+/** The kind of search that is open, and what it finds and says when Buscar is pressed. */
+const searchOf = (page: Page) => page.locator('main, #single-spa-application, body').getByRole('tabpanel').filter({ visible: true }).first();
+async function openSearch(page: Page, name: string) {
+  await page.getByRole('tab', { name, exact: true }).click();
+  await page.waitForTimeout(500);
+  return searchOf(page);
+}
+async function runSearch(page: Page) {
+  const answer = page.waitForResponse(response => response.url().includes('reportingrest/adhocquery'), { timeout: 60_000 });
+  await searchOf(page).getByRole('button', { name: 'Buscar', exact: true }).click();
+  const response = await answer;
+  await page.waitForTimeout(1000);
+  const tables = page.locator('table').filter({ visible: true });
+  return {
+    asked: response.request().postDataJSON().rowFilters,
+    found: (await tables.nth(0).locator('tbody > tr').allInnerTexts()).map(clean),
+    said: clean(await tables.nth(1).locator('tbody > tr').last().innerText()),
+    status: response.status(),
+  };
+}
+const reset = (page: Page) => searchOf(page).getByRole('button', { name: 'Restablecer', exact: true }).click();
+/** Opens a list that is searched by writing and chooses an option. */
+async function choose(page: Page, label: RegExp, option: string) {
+  const box = searchOf(page).getByRole('combobox', { name: label });
+  await box.fill(option);
+  await page.getByRole('option', { name: option, exact: true }).first().click();
+  await page.keyboard.press('Tab');
+}
+
+test('a cohort is searched by sex, saved and seen again, also on a phone', async ({ browser }) => {
   test.setTimeout(300_000);
   await asStaff(browser, 'soporte', 'cohort', async ({ page, report }) => {
     await openPage(page, pageOf('cohort-builder'));
-    await page.getByRole('tab', { name: 'Demografía' }).click();
-    const panel = page.getByRole('tabpanel').filter({ visible: true });
+    const panel = await openSearch(page, 'Demografía');
     await panel.getByRole('tab', { name: 'Masculino' }).or(panel.getByText('Masculino', { exact: true })).first().click();
-    await panel.getByRole('button', { name: 'Buscar', exact: true }).click();
-    report.done = await readDone(page, 'Búsqueda');
+    const search = await runSearch(page);
+    report.search = search;
+    expect(search.found.join(' ')).toContain('Teodoro');
+    expect(search.found.join(' ')).not.toContain('Celinda');
+    expect.soft(search.said).toContain('Sexo: Masculino; Condición: Vivo');
+
+    await page.getByRole('button', { name: 'Opciones del historial' }).last().click();
+    await page.getByRole('menuitem', { name: 'Guardar cohorte' }).click();
+    const form = dialog(page);
+    await form.getByRole('textbox').nth(0).fill('Varones de la prueba');
+    await form.getByRole('textbox').nth(1).fill('Guardada para verla otra vez');
+    await form.getByRole('button', { name: 'Guardar cohorte' }).click();
+    report.saved = await readDone(page, 'Cohorte creada');
+    await openSearch(page, 'Cohortes guardadas');
+    const row = page.getByRole('row').filter({ hasText: 'Varones de la prueba' });
+    await row.waitFor();
+    // The results are another list: they are emptied first.
+    await openSearch(page, 'Demografía');
+    await searchOf(page).getByText('Femenino', { exact: true }).click();
+    expect((await runSearch(page)).found.join(' ')).not.toContain('Teodoro');
+    await openSearch(page, 'Cohortes guardadas');
+    await row.getByRole('button').click();
+    await page.getByRole('menuitem', { name: 'Ver', exact: true }).click();
     await page.getByText('Teodoro').first().waitFor();
-    report.rows = await readRows(page);
-    expect((report.rows as string[]).join(' ')).not.toContain('Celinda');
+    report.viewed = await readRows(page);
+    await shot(page, 'cohort-saved', true);
     await page.setViewportSize(viewports.phone);
     await shot(page, 'cohort-phone', true);
   });
+});
+
+test('a cohort respects one date alone, the first and the last day, and who is 0 years old', async ({ browser }) => {
+  test.setTimeout(300_000);
+  await asStaff(browser, 'soporte', 'cohort-dates', async ({ page, report }) => {
+    await openPage(page, pageOf('cohort-builder'));
+    const panel = await openSearch(page, 'Demografía');
+    await typeDate(page, panel, ['12', '04', '1990'], 1);
+    report.shown = clean(await panel.innerText());
+    const until = await runSearch(page);
+    report.until = until;
+    expect.soft(until.found.join(' ')).toMatch(/Celinda/);
+    expect.soft(until.found.join(' ')).toMatch(/Teodoro/);
+    expect.soft(until.found.join(' ')).not.toMatch(/Maruja|Nilda/);
+    expect.soft(until.said).toContain('Sexo: Todos; Nacimiento: hasta 12/04/1990; Condición: Vivo');
+
+    await reset(page);
+    await typeDate(page, panel, ['12', '04', '1990'], 0);
+    const since = await runSearch(page);
+    report.since = since;
+    for (const name of ['Celinda', 'Teodoro', 'Maruja', 'Nilda']) expect.soft(since.found.join(' '), name).toContain(name);
+    expect.soft(since.said).toContain('Nacimiento: desde 12/04/1990');
+
+    await reset(page);
+    await panel.locator('#maxAge').fill('0');
+    const newborns = await runSearch(page);
+    report.newborns = newborns;
+    expect.soft(newborns.found.join(' ')).toContain('Nilda');
+    expect.soft(newborns.found.join(' ')).not.toMatch(/Celinda|Teodoro|Maruja/);
+    expect.soft(newborns.said).toContain('Edad: hasta 0');
+    await shot(page, 'cohort-dates', true);
+  });
+});
+
+test('a cohort is searched by attention and by programme, in its place', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'soporte', 'cohort-attention', async ({ page, report }) => {
+    const data = readSaved('cohort-data') as { other: string; place: string; programme: string; type: string };
+    await openPage(page, pageOf('cohort-builder'));
+    const panel = await openSearch(page, 'Atenciones');
+    const sent: string[] = [];
+    page.on('request', request => { if (request.url().includes('adhocquery')) sent.push(request.url()); });
+    await panel.getByRole('button', { name: 'Buscar', exact: true }).click();
+    report.nothing = await readDone(page, 'Elija al menos un criterio');
+    expect(sent, 'nothing is asked without a criterion').toEqual([]);
+
+    const forms = panel.getByRole('combobox', { name: /^Formularios/ });
+    await forms.click();
+    report.forms = await page.getByRole('option').count();
+    expect.soft(report.forms, 'every form is in the list').toBeGreaterThan(50);
+    await forms.fill('epicrisis');
+    report.formsFound = (await page.getByRole('option').allInnerTexts()).map(clean);
+    await shot(page, 'cohort-forms');
+    await page.keyboard.press('Tab');
+
+    await choose(page, /^Atenciones/, data.type);
+    await typeDate(page, panel, daysAgo(0), 1);
+    const today = await runSearch(page);
+    report.today = today;
+    expect.soft(today.found.join(' '), 'the last day counts').toContain('Celinda');
+    await reset(page);
+    await choose(page, /^Atenciones/, data.type);
+    await typeDate(page, panel, daysAgo(1), 1);
+    const yesterday = await runSearch(page);
+    report.yesterday = yesterday;
+    expect.soft(yesterday.found.join(' ')).not.toContain('Celinda');
+
+    await openSearch(page, 'Inscripciones');
+    await choose(page, /^Programas/, data.programme);
+    const programme = await runSearch(page);
+    report.programme = programme;
+    for (const name of ['Celinda', 'Maruja']) expect.soft(programme.found.join(' '), name).toContain(name);
+    await choose(page, /^Establecimiento/, data.other);
+    const place = await runSearch(page);
+    report.place = place;
+    expect.soft(place.found.join(' ')).toContain('Maruja');
+    expect.soft(place.found.join(' '), 'the place counts').not.toContain('Celinda');
+    await shot(page, 'cohort-programme', true);
+
+    await openSearch(page, 'Conceptos');
+    await searchOf(page).getByRole('searchbox').fill('hemoglobina');
+    const concepts = searchOf(page).locator('li button');
+    await concepts.first().waitFor({ timeout: 60_000 });
+    report.concepts = (await concepts.allInnerTexts()).map(clean);
+    await concepts.first().click();
+    await searchOf(page).locator('#last-months').fill('2');
+    const concept = await runSearch(page);
+    report.concept = concept;
+    expect(concept.status).toBe(200);
+    expect.soft(JSON.stringify(concept.asked)).toContain('onOrAfter');
+    await shot(page, 'cohort-concept', true);
+  });
+});
+
+test('the server has no search by medication, and the members of a cohort have another address', async ({ context }) => {
+  test.setTimeout(120_000);
+  const api = context.request;
+  await openAdminSession(api);
+  const type = 'org.openmrs.module.reporting.dataset.definition.PatientDataSetDefinition';
+  const medication = await api.post(`${rest}/reportingrest/adhocquery?v=full`, { data: {
+    type, columns: [], customRowFilterCombination: '1',
+    rowFilters: [{ type, key: 'reporting.library.cohortDefinition.builtIn.drugOrderSearch', parameterValues: {} }],
+  } });
+  const [cohort] = (await json(api, 'cohort?v=custom:(uuid,name)')).results;
+  const before = await api.get(`${rest}/cohort/${cohort.uuid}/member?v=full`);
+  const now = await api.get(`${rest}/cohort/${cohort.uuid}/membership?v=custom:(patientId,patientUuid)`);
+  save('cohort-server', {
+    before: [before.status(), (await before.text()).slice(0, 300)], medication: [medication.status(), (await medication.text()).slice(0, 300)],
+    now: [now.status(), (await now.text()).slice(0, 300)],
+  });
+  expect.soft(medication.status(), 'by medication').toBeGreaterThanOrEqual(400);
+  expect.soft(before.status(), 'member').toBeGreaterThanOrEqual(400);
+  expect(now.status(), 'membership').toBe(200);
 });
 
 test('the vaccination calendar is the one of the chart, and is not edited there', async ({ browser }) => {
