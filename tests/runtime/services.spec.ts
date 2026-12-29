@@ -45,6 +45,12 @@ const imagingServiceGrant = [
   'Get Order Types', 'View Order Types', 'Get Care Settings',
 ];
 
+// The content package gives the pages of pregnancy and delivery only to support.
+const maternalGrant = [
+  'app:hoja.clinica.controlPrenatal', 'app:hoja.clinica.controlPrenatal.editar', 'app:hoja.clinica.partoPuerperio',
+  'app:hoja.clinica.partoPuerperio.editar', 'app:hoja.clinica.atencionPostnatal',
+];
+
 test('prepare the staff and the patients', async ({ context }) => {
   test.setTimeout(400_000);
   const api = context.request;
@@ -57,7 +63,8 @@ test('prepare the staff and the patients', async ({ context }) => {
     soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
     lectura: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa', 'Application: Uses Patient Summary'],
     imagenes: ['SIHSALUS Login', 'Provider'],
-  }, { imagenes: imagingServiceGrant });
+    obstetricia: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa'],
+  }, { imagenes: imagingServiceGrant, obstetricia: maternalGrant });
   // Who signs a report needs the registration number: without it the name is left to be written by hand.
   await json(api, `provider/${users.imagenes.provider}/attribute`, { attributeType: registrationAttribute, value: 'CMP 12345' });
   await json(api, `provider/${users.laboratorio.provider}/attribute`, { attributeType: registrationAttribute, value: 'CTMP 5678' });
@@ -1047,4 +1054,153 @@ test('the pharmacy starts the visit of a child with the adult who comes with the
     report.messages = await messages(page);
     await shot(page, 'pharmacy-visit-started', true);
   });
+});
+
+// ---------- Pregnancy and delivery ----------
+
+const maternalTypes = {
+  hospital: '8993b43c-7878-4e80-9257-1da45e84a904', postnatal: '1bba4502-5493-4c41-8e29-71b81e137690', prenatal: '58a87b85-cb6c-4a4c-bc5f-0a2d1e0ff8ba',
+};
+const motherProgram = '3cb4ffd6-1b67-4c52-8398-4bf9844a415e';
+const maternal = {
+  delivery: '43bdd458-565e-4093-90ce-c3fbfbee1bfe', deliveryGroup: '84ef48b8-88f1-5f55-9573-183b60b2d752',
+  diastolic: '5086AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', gestationalAge: '1e35f0dd-3bbb-4b45-96fd-2fc590c1b385',
+  lastPeriod: '57634c13-00a8-4764-93ec-dab90b6d20ce', lastPeriodGroup: '7fd7a31f-9c62-5b69-bc1b-643c6c8bd3af',
+  nextAppointment: 'efc8d765-bcf8-490c-9483-04dc803fdce6', postpartumCheck: '2e6e4656-56c5-5718-83a1-0643e1a367d6',
+  postpartumTime: 'b1c5577c-8cd9-4994-aa4c-da7eb1ed8adf', prenatalGroup: '09db4323-02b1-53b3-9198-a836a640dbda',
+  proteinuria: 'dd87f34a-e5cd-45f6-9b98-2e18b2bc3b7d', pulse: '5087AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+  systolic: '5085AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', uterineHeight: '4bcdcee3-54c2-4368-a5cf-733e9c25fe50',
+  vitals: '1114AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', weight: '5089AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+};
+const inLima = { timezoneId: 'America/Lima' };
+/** A day of the calendar of Lima, which at night is behind the one of the server. */
+const dayBefore = (days: number) => new Date(Date.now() - (days * 24 + 5) * 3_600_000).toISOString().slice(0, 10);
+/** An instant of some days ago at an hour of Lima, as the server writes it. */
+const limaTime = (days: number, time: string) => new Date(`${dayBefore(days)}T${time}:00-05:00`).toISOString().replace('Z', '+0000');
+
+/** A woman with an open visit that began before everything that is recorded, in the programme of pregnancy. */
+async function admitWoman(admin: APIRequestContext, givenName: string) {
+  const { location, users } = readState();
+  const uuid = await createPatient(admin, location, { gender: 'F', birthdate: '1998-04-11' }, { givenName, familyName: 'Materna', familyName2: 'Sintetica' });
+  const visitType = (await json(admin, 'visittype?v=default')).results[0].uuid;
+  const visit = await json(admin, 'visit', { patient: uuid, visitType, location, startDatetime: hoursAgo(300 * 24) });
+  await json(admin, 'programenrollment', { patient: uuid, program: motherProgram, dateEnrolled: hoursAgo(290 * 24), location });
+  const record = async (formName: string, encounterType: string, encounterDatetime: string, obs: Entry[]) => {
+    const { results } = await json(admin, `form?q=${encodeURIComponent(formName)}&v=custom:(uuid,name,published)`);
+    const form = results.find(({ name, published }: any) => published && name.startsWith(formName));
+    expect(form, `the form ${formName}`).toBeTruthy();
+    return json(admin, 'encounter', {
+      patient: uuid, visit: visit.uuid, encounterType, encounterDatetime, form: form.uuid, location, obs,
+      encounterProviders: [{ provider: users.obstetricia.provider, encounterRole: unknownEncounterRole }],
+    });
+  };
+  return { uuid, record };
+}
+async function openMaternal(page: Page, patient: string, tab?: string) {
+  await page.goto(`${spa}/patient/${patient}/chart/maternal-care-dashboard`);
+  await page.getByRole('tab', { name: 'Puerperio', exact: true }).waitFor({ timeout: 90_000 });
+  if (tab) await page.getByRole('tab', { name: tab, exact: true }).click();
+  await settle(page);
+}
+/** A table of controls: the head of each column, and the values of each row. */
+async function readControls(page: Page, title: string) {
+  const controls = page.getByRole('table', { name: title, exact: true });
+  await controls.waitFor({ timeout: 60_000 });
+  const heads = (await controls.locator('thead th').allInnerTexts()).map(clean);
+  const rows: Record<string, string[]> = {};
+  for (const row of await controls.locator('tbody tr').all()) {
+    rows[clean(await row.locator('th').innerText())] = (await row.locator('td').allInnerTexts()).map(clean);
+  }
+  return { heads, rows };
+}
+
+test('the pages of a pregnant woman show all her controls', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'obstetricia', 'maternal-pregnant', async ({ admin, page, report }) => {
+    const { uuid, record } = await admitWoman(admin, 'Gestante');
+    const proteinuria = (await json(admin, `concept/${maternal.proteinuria}?v=custom:(answers:(uuid,display))`)).answers[0];
+    await record('OBST-002', maternalTypes.prenatal, hoursAgo(160 * 24), [
+      { concept: maternal.lastPeriodGroup, groupMembers: [{ concept: maternal.lastPeriod, value: dayBefore(171) }] },
+    ]);
+    const total = 11;
+    for (let index = 0; index < total; index++) {
+      const days = 155 - index * 15;
+      await record('OBST-003', maternalTypes.prenatal, hoursAgo(days * 24), [{ concept: maternal.prenatalGroup, groupMembers: [
+        { concept: maternal.gestationalAge, value: Math.floor((171 - days) / 7) }, { concept: maternal.weight, value: 56.5 + index },
+        { concept: maternal.systolic, value: 101 + index }, { concept: maternal.diastolic, value: 61 + index },
+        { concept: maternal.proteinuria, value: proteinuria.uuid }, { concept: maternal.nextAppointment, value: dayBefore(days - 15) },
+        ...(index > 5 ? [{ concept: maternal.uterineHeight, value: 10 + index }] : []),
+      ] }]);
+    }
+
+    await openMaternal(page, uuid);
+    const summary = page.locator('dl').filter({ hasText: 'Última menstruación' });
+    await summary.waitFor();
+    report.summary = clean(await summary.innerText());
+    expect.soft(report.summary, 'the weeks of today').toMatch(/24 semanas y 3 días/);
+    expect.soft(report.summary).toMatch(/Fecha probable de parto/);
+    await checkLayout(page, 'maternal-summary');
+
+    await openMaternal(page, uuid, 'Control prenatal');
+    const controls = await readControls(page, 'Controles prenatales');
+    report.controls = controls;
+    expect.soft(controls.heads, 'every control has its column').toHaveLength(total + 1);
+    expect.soft(controls.rows['Presión arterial (mmHg)']).toEqual(Array.from({ length: total }, (_, index) => `${101 + index}/${61 + index}`));
+    expect.soft(controls.rows['Peso (kg)']?.at(-1)).toBe('66.5');
+    expect.soft(controls.rows['Proteinuria']?.at(-1)).toBe(clean(proteinuria.display));
+    expect.soft(controls.rows['Próxima cita']?.at(-1)).toContain(String(new Date(`${dayBefore(-10)}T12:00:00Z`).getUTCFullYear()));
+    await checkLayout(page, 'maternal-prenatal');
+
+    await openMaternal(page, uuid, 'Embarazo Actual');
+    await page.getByRole('button', { name: 'Registrar otro embarazo' }).click();
+    await page.waitForTimeout(6000);
+    report.another = clean(await page.locator('body').innerText()).slice(-1500);
+    await shot(page, 'maternal-another-pregnancy');
+  }, inLima);
+});
+
+test('the pages of a puerperal woman count from the delivery, with the time that was written', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'obstetricia', 'maternal-puerperal', async ({ admin, page, report }) => {
+    const { uuid, record } = await admitWoman(admin, 'Puerpera');
+    await record('OBST-002', maternalTypes.prenatal, hoursAgo(250 * 24), [
+      { concept: maternal.lastPeriodGroup, groupMembers: [{ concept: maternal.lastPeriod, value: dayBefore(285) }] },
+    ]);
+    // Eleven at night in Lima is already the next day for the server.
+    await record('OBST-005', maternalTypes.prenatal, limaTime(8, '23:40'), [
+      { concept: maternal.deliveryGroup, groupMembers: [{ concept: maternal.delivery, value: limaTime(8, '23:10') }] },
+    ]);
+    const check = (time: string, systolic: number): Entry => ({ concept: maternal.postpartumCheck, groupMembers: [
+      { concept: maternal.postpartumTime, value: limaTime(8, time) }, { concept: maternal.systolic, value: systolic },
+      { concept: maternal.diastolic, value: 70 }, { concept: maternal.pulse, value: 84 },
+    ] });
+    await record('HOSP-007', maternalTypes.hospital, limaTime(8, '23:55'), [check('23:25', 112), check('23:40', 110)]);
+    await record('OBST-009', maternalTypes.postnatal, limaTime(1, '10:15'), [{ concept: maternal.vitals, groupMembers: [
+      { concept: maternal.systolic, value: 114 }, { concept: maternal.diastolic, value: 72 }, { concept: maternal.weight, value: 61.2 },
+    ] }]);
+
+    await openMaternal(page, uuid, 'Puerperio');
+    const immediate = await readControls(page, 'Puerperio inmediato');
+    const controls = await readControls(page, 'Controles de puerperio');
+    Object.assign(report, { controls, immediate });
+    expect.soft(immediate.rows['Presión arterial (mmHg)']).toEqual(['112/70', '110/70']);
+    expect.soft(immediate.heads[1], 'the time that was written').toMatch(/11:25|23:25/);
+    expect.soft(controls.rows['Días después del parto']).toEqual(['7']);
+    expect.soft(controls.rows['Presión arterial (mmHg)']).toEqual(['114/72']);
+    await checkLayout(page, 'maternal-postpartum');
+
+    await openMaternal(page, uuid, 'Parto y recién nacido');
+    await page.getByText(/(11|23):10/).filter({ visible: true }).first().waitFor({ timeout: 30_000 }).catch(() => undefined);
+    report.delivery = clean(await page.getByRole('tabpanel').filter({ visible: true }).last().innerText()).slice(0, 2500);
+    expect.soft(report.delivery, 'the time of the delivery').toMatch(/(11|23):10/);
+    expect.soft(report.delivery, 'not the time of the server').not.toMatch(/\b0?4:10/);
+    await shot(page, 'maternal-delivery', true);
+
+    // The same time in the details of the visit.
+    await page.goto(`${spa}/patient/${uuid}/chart/Visits`);
+    await settle(page);
+    report.visits = clean(await page.locator('main').first().innerText()).slice(0, 2500);
+    expect.soft(report.visits, 'not the time of the server').not.toMatch(/\b0?4:10/);
+    await shot(page, 'maternal-visits', true);
+  }, inLima);
 });

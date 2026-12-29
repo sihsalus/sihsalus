@@ -143,7 +143,7 @@ async function choose(page: Page, label: RegExp, option: string) {
 
 test('a cohort is searched by sex, saved and seen again, also on a phone', async ({ browser }) => {
   test.setTimeout(300_000);
-  await asStaff(browser, 'soporte', 'cohort', async ({ page, report }) => {
+  await asStaff(browser, 'soporte', 'cohort', async ({ admin, page, report }) => {
     await openPage(page, pageOf('cohort-builder'));
     const panel = await openSearch(page, 'Demografía');
     await panel.getByRole('tab', { name: 'Masculino' }).or(panel.getByText('Masculino', { exact: true })).first().click();
@@ -175,6 +175,27 @@ test('a cohort is searched by sex, saved and seen again, also on a phone', async
     await shot(page, 'cohort-saved', true);
     await page.setViewportSize(viewports.phone);
     await shot(page, 'cohort-phone', true);
+
+    // It is a patient list: another one cannot take its name, and it can be deleted from here.
+    await page.setViewportSize(viewports.desktop);
+    await page.getByRole('button', { name: 'Opciones del historial' }).last().click();
+    await page.getByRole('menuitem', { name: 'Guardar cohorte' }).click();
+    await form.getByRole('textbox').nth(0).fill('Varones de la prueba');
+    await form.getByRole('textbox').nth(1).fill('Otra con el mismo nombre');
+    await form.getByRole('button', { name: 'Guardar', exact: true }).click();
+    await form.getByText('Ya existe una lista de pacientes con este nombre').waitFor();
+    await shot(page, 'cohort-name-taken');
+    await form.getByRole('button', { name: 'Cancelar' }).click();
+    const { results } = await json(admin, 'cohortm/cohort?q=Varones&v=custom:(uuid,name,size,cohortType:(display))');
+    report.list = results;
+    expect(results).toHaveLength(1);
+    await openSearch(page, 'Cohortes guardadas');
+    await row.getByRole('button').click();
+    await page.getByRole('menuitem', { name: 'Eliminar', exact: true }).click();
+    await shot(page, 'cohort-removal');
+    await dialog(page).getByRole('button', { name: 'Eliminar', exact: true }).click();
+    report.removed = await readDone(page, 'Cohorte eliminada');
+    await expect(row).toHaveCount(0);
   });
 });
 
@@ -270,7 +291,7 @@ test('a cohort is searched by attention and by programme, in its place', async (
   });
 });
 
-test('the server has no search by medication, and the members of a cohort have another address', async ({ context }) => {
+test('the server has no search by medication, and refuses the cohorts of OpenMRS', async ({ context }) => {
   test.setTimeout(120_000);
   const api = context.request;
   await openAdminSession(api);
@@ -279,16 +300,12 @@ test('the server has no search by medication, and the members of a cohort have a
     type, columns: [], customRowFilterCombination: '1',
     rowFilters: [{ type, key: 'reporting.library.cohortDefinition.builtIn.drugOrderSearch', parameterValues: {} }],
   } });
-  const [cohort] = (await json(api, 'cohort?v=custom:(uuid,name)')).results;
-  const before = await api.get(`${rest}/cohort/${cohort.uuid}/member?v=full`);
-  const now = await api.get(`${rest}/cohort/${cohort.uuid}/membership?v=custom:(patientId,patientUuid)`);
+  const cohort = await api.post(`${rest}/cohort`, { data: { name: 'Sintetica', description: 'Sintetica', memberIds: [] } });
   save('cohort-server', {
-    before: [before.status(), (await before.text()).slice(0, 300)], medication: [medication.status(), (await medication.text()).slice(0, 300)],
-    now: [now.status(), (await now.text()).slice(0, 300)],
+    cohort: [cohort.status(), (await cohort.text()).slice(0, 300)], medication: [medication.status(), (await medication.text()).slice(0, 300)],
   });
   expect.soft(medication.status(), 'by medication').toBeGreaterThanOrEqual(400);
-  expect.soft(before.status(), 'member').toBeGreaterThanOrEqual(400);
-  expect(now.status(), 'membership').toBe(200);
+  expect(cohort.status(), 'a cohort of OpenMRS').toBe(400);
 });
 
 test('the vaccination calendar is the one of the chart, and is not edited there', async ({ browser }) => {
