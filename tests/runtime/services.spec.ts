@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  clean, createPatient, daysAgo, dialog, dniType, fixture, hoursAgo, json, messages, notifications, readPrinted, rest, rowWith, settle, spa,
-  staffSuite, typeDate, viewports, type Entry,
+  clean, createPatient, daysAgo, dialog, dniType, fixture, hoursAgo, json, messages, notifications, openForm, readDone, readPrinted, rest, rowWith,
+  settle, spa, staffSuite, typeDate, viewports, type Entry,
 } from './staff';
 
 // The home page, the laboratory, imaging, allergies, the vitals header and the MINSA page, each one
@@ -55,6 +55,7 @@ test('prepare the staff and the patients', async ({ context }) => {
     admision: ['SIHSALUS Login', 'Provider', 'Admision'],
     farmacia: ['SIHSALUS Login', 'Provider', 'Farmacia'],
     soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
+    lectura: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa', 'Application: Uses Patient Summary'],
     imagenes: ['SIHSALUS Login', 'Provider'],
   }, { imagenes: imagingServiceGrant });
   // Who signs a report needs the registration number: without it the name is left to be written by hand.
@@ -819,6 +820,186 @@ test('support registers and corrects a patient with the data of MINSA', async ({
   }, { serviceWorkers: 'block' });
 });
 
+// ---------- Family record ----------
+
+const consentAttribute = '49ff9334';
+const relationshipsOf = async (admin: APIRequestContext, person: string) =>
+  (await json(admin, `relationship?person=${person}&v=custom:(uuid,startDate,endDate,relationshipType:(aIsToB,bIsToA),` +
+    'personA:(uuid,display,birthdate,birthdateEstimated,attributes:(attributeType:(uuid,display),value)),personB:(uuid,display))')).results;
+
+async function openFamily(page: Page, patient: string, tab = 'Familia') {
+  await page.goto(`${spa}/patient/${patient}/chart/relationships`);
+  await page.getByRole('tab', { name: tab, exact: true }).click({ timeout: 90_000 });
+  await settle(page);
+}
+/** Chooses what the relative is to the patient, and tells what could be chosen. */
+async function chooseRelationship(page: Page, name: string) {
+  const options = openForm(page).getByRole('combobox', { name: 'Relación con el paciente' });
+  const offered = (await options.locator('option').allInnerTexts()).map(clean);
+  await options.selectOption({ label: name });
+  return offered;
+}
+async function writeNewPerson(page: Page, givenName: string, familyName: string, sex: string) {
+  const form = openForm(page);
+  await form.getByText('Alguien nuevo', { exact: true }).click();
+  await form.getByRole('textbox', { name: 'Primer nombre' }).fill(givenName);
+  await form.getByRole('textbox', { name: 'Primer apellido' }).fill(familyName);
+  await form.getByText(sex, { exact: true }).click();
+}
+const saveForm = (page: Page) => openForm(page).locator('button[type=submit]').click();
+const relativesPage = (page: Page) => page.getByRole('tabpanel').filter({ visible: true });
+
+test('the family of a child is recorded, corrected and removed', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'soporte', 'family', async ({ admin, page, report }) => {
+    const { uuid: child } = readPatients().child;
+    await openFamily(page, child);
+    report.empty = clean(await relativesPage(page).innerText());
+    expect.soft(report.empty).toContain('Este paciente no tiene familiares registrados.');
+
+    // A mother with one surname, born on a day that can also be read as a month.
+    await page.getByRole('button', { name: 'Agregar familiar' }).click();
+    report.offered = await chooseRelationship(page, 'Madre');
+    await writeNewPerson(page, 'Rufina', 'Apaza', 'Femenino');
+    await typeDate(page, openForm(page), ['05', '03', '1990']);
+    await checkLayout(page, 'family-form', 'body');
+    await saveForm(page);
+    await readDone(page, 'Relación guardada');
+    const [mother] = await relationshipsOf(admin, child);
+    report.mother = mother;
+    expect.soft(mother.personA.birthdate, 'the day is the first number').toMatch(/^1990-03-05/);
+    expect.soft(mother.personA.birthdateEstimated).toBe(false);
+    expect.soft(mother.personB.uuid, 'the mother is the first side of the relationship').toBe(child);
+    expect.soft(mother.startDate, 'nobody wrote since when').toBeNull();
+
+    // A brother whose age is only known in months.
+    await page.getByRole('button', { name: 'Agregar familiar' }).click();
+    await chooseRelationship(page, 'Hermano');
+    await writeNewPerson(page, 'Eloy', 'Apaza', 'Masculino');
+    await openForm(page).getByText('No, solo la edad aproximada', { exact: true }).click();
+    await openForm(page).getByRole('textbox', { name: 'Meses' }).fill('8');
+    await saveForm(page);
+    await expect.poll(async () => (await relationshipsOf(admin, child)).length, { timeout: 60_000 }).toBe(2);
+    const brother = (await relationshipsOf(admin, child)).find(({ personA }: any) => personA.display.includes('Eloy'));
+    report.brother = brother;
+    const months = (Date.now() - Date.parse(brother.personA.birthdate)) / 86_400_000 / 30.44;
+    expect.soft(Math.round(months), 'a baby of eight months').toBe(8);
+    expect.soft(brother.personA.birthdateEstimated).toBe(true);
+    await settle(page);
+    report.listed = (await relativesPage(page).locator('tbody tr').allInnerTexts()).map(clean);
+    expect.soft((report.listed as string[]).join(' '), 'the mother comes first').toMatch(/Rufina.*Madre.*Eloy.*Hermano/);
+    await checkLayout(page, 'family');
+
+    // The mother is still the mother when somebody corrects the dates.
+    const edit = () => page.getByRole('button', { name: /^Editar: Rufina/ }).click();
+    await edit();
+    const chosen = openForm(page).getByRole('combobox', { name: 'Relación con el paciente' });
+    await chosen.waitFor();
+    report.chosen = clean(await chosen.locator('option:checked').innerText());
+    expect.soft(report.chosen).toMatch(/^Madre/);
+    await typeDate(page, openForm(page), ['06', '02', '2026'], 0);
+    await typeDate(page, openForm(page), ['07', '11', '2026'], 1);
+    await saveForm(page);
+    await expect.poll(async () => (await relationshipsOf(admin, child)).find(({ uuid }: any) => uuid === mother.uuid)?.endDate, { timeout: 60_000 })
+      .toMatch(/^2026-11-07/);
+    await settle(page);
+    await edit();
+    await chosen.waitFor();
+    for (const part of ['day', 'month', 'year']) {
+      await openForm(page).locator(`[role=spinbutton][data-type=${part}]`).nth(1).click();
+      for (let key = 0; key < 4; key++) await page.keyboard.press('Backspace');
+    }
+    await saveForm(page);
+    await expect.poll(async () => (await relationshipsOf(admin, child)).find(({ uuid }: any) => uuid === mother.uuid)?.endDate, { timeout: 60_000 })
+      .toBeNull();
+    const [corrected] = (await relationshipsOf(admin, child)).filter(({ uuid }: any) => uuid === mother.uuid);
+    report.corrected = corrected;
+    expect.soft(corrected.startDate).toMatch(/^2026-02-06/);
+    expect.soft(corrected.personB.uuid, 'nobody changed sides').toBe(child);
+
+    await settle(page);
+    await page.getByRole('button', { name: /^Eliminar: Eloy/ }).click();
+    report.removal = clean(await dialog(page).innerText());
+    await shot(page, 'family-removal');
+    await dialog(page).getByRole('button', { name: 'Eliminar', exact: true }).click();
+    await readDone(page, 'Relación quitada');
+    expect.soft(await relationshipsOf(admin, child)).toHaveLength(1);
+  });
+});
+
+test('a sexual contact is recorded only with consent', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'soporte', 'contact', async ({ admin, page, report }) => {
+    const { uuid: patient } = readPatients().vitals;
+    await openFamily(page, patient, 'Contactos sexuales');
+    await page.getByRole('button', { name: 'Agregar contacto' }).click();
+    await openForm(page).getByRole('combobox', { name: 'Relación con el paciente' }).waitFor();
+    report.form = clean(await openForm(page).innerText());
+    report.offered = await chooseRelationship(page, 'Pareja');
+    await writeNewPerson(page, 'Fermin', 'Quispe', 'Masculino');
+    // The first two dates are since when and until when.
+    await typeDate(page, openForm(page), ['04', '09', '1988'], 2);
+    await saveForm(page);
+    await openForm(page).getByText('Sin este consentimiento no se puede registrar el contacto').waitFor();
+    expect.soft(await relationshipsOf(admin, patient), 'nothing is saved without it').toEqual([]);
+    await openForm(page).locator('label').filter({ hasText: 'La persona autoriza' }).click();
+    await checkLayout(page, 'contact-form', 'body');
+    await saveForm(page);
+    await expect.poll(async () => (await relationshipsOf(admin, patient)).length, { timeout: 60_000 }).toBe(1);
+    const [contact] = await relationshipsOf(admin, patient);
+    report.contact = contact;
+    expect.soft(contact.personA.birthdate).toMatch(/^1988-09-04/);
+    expect.soft(contact.personA.attributes.map(({ attributeType }: any) => attributeType.uuid.slice(0, 8)), 'the consent is kept').toContain(consentAttribute);
+    await settle(page);
+    report.listed = (await relativesPage(page).locator('tbody tr').allInnerTexts()).map(clean);
+    expect.soft((report.listed as string[]).join(' ')).toMatch(/Fermin.*Pareja.*Autorizado/);
+    await checkLayout(page, 'contacts');
+  });
+});
+
+test('whoever only reads the clinical record does not change the family', async ({ browser }) => {
+  test.setTimeout(240_000);
+  await asStaff(browser, 'lectura', 'family-reader', async ({ page, report }) => {
+    await openFamily(page, readPatients().child.uuid);
+    await relativesPage(page).getByText('Rufina').first().waitFor();
+    report.listed = clean(await relativesPage(page).innerText());
+    for (const name of [/^Agregar/, /^Editar: /, /^Eliminar: /]) {
+      expect.soft(await relativesPage(page).getByRole('button', { name }).count(), String(name)).toBe(0);
+    }
+    await shot(page, 'family-reader', true);
+  });
+});
+
+// ---------- Consultation with another service ----------
+
+test('a doctor asks for a consultation on the day that was written', async ({ browser }) => {
+  test.setTimeout(300_000);
+  await asStaff(browser, 'medico', 'interconsultation', async ({ admin, page, report }) => {
+    const { uuid: patient } = readPatients().allergies;
+    await page.goto(`${spa}/patient/${patient}/chart/interconsultas`);
+    await page.locator('main').getByRole('button', { name: /interconsult/i }).filter({ visible: true }).last().click({ timeout: 90_000 });
+    const form = openForm(page);
+    await form.getByText('Especialista externo o remoto', { exact: true }).click();
+    await form.getByRole('textbox', { name: /Especialidad o profesional destino/ }).fill('Cardiologia remota');
+    await form.getByRole('textbox', { name: /^Motivo/ }).fill('Soplo por estudiar, dato inventado');
+    await form.getByText('Programada', { exact: true }).click();
+    // The fifth of March or of April: both numbers can be a day and a month.
+    const today = new Date();
+    const wanted = `${today.getFullYear() + 1}-${today.getMonth() === 3 ? '04' : '03'}-05`;
+    const [year, month, day] = wanted.split('-') as [string, string, string];
+    await typeDate(page, form, [day, month, year]);
+    await checkLayout(page, 'interconsultation', 'body');
+    await form.locator('button[type=submit]').click();
+    report.done = await readDone(page, 'Interconsulta solicitada');
+    const { results } = await json(admin, `order?patient=${patient}&v=custom:(uuid,urgency,scheduledDate,display)`);
+    report.orders = results;
+    expect(results.find(({ urgency }: any) => urgency === 'ON_SCHEDULED_DATE')?.scheduledDate).toContain(wanted);
+    await settle(page);
+    report.listed = clean(await page.locator('main').innerText()).slice(0, 1500);
+    await shot(page, 'interconsultation-listed', true);
+  });
+});
+
 // ---------- Pharmacy ----------
 
 const companionAttribute = '710da0b9-e15f-47f0-827a-e97f1937c81d';
@@ -852,10 +1033,10 @@ test('the pharmacy starts the visit of a child with the adult who comes with the
     await page.getByText('Acompañante de esta consulta').filter({ visible: true }).first().waitFor();
     await settle(page);
     await shot(page, 'pharmacy-companion-chosen', true);
-    const visitForm = page.locator('form').filter({ visible: true }).last();
-    await visitForm.getByRole('combobox', { name: 'Seleccione una UPSS' }).click();
+    // The search of people is another form that is still there, after the one of the visit.
+    await page.getByRole('combobox', { name: 'Seleccione una UPSS' }).filter({ visible: true }).last().click();
     await page.getByRole('option').filter({ hasText: 'CONSULTA EXTERNA' }).first().click();
-    await visitForm.getByRole('combobox', { name: /^Tipo de atención/ }).click();
+    await page.getByRole('combobox', { name: /^Tipo de atención/ }).filter({ visible: true }).last().click();
     await page.getByRole('option').filter({ visible: true }).first().click();
     await page.locator('button[type=submit]').filter({ hasText: 'Iniciar consulta', visible: true }).last().click();
     await expect.poll(async () => {

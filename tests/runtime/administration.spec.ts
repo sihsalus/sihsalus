@@ -158,7 +158,7 @@ test('a cohort is searched by sex, saved and seen again, also on a phone', async
     const form = dialog(page);
     await form.getByRole('textbox').nth(0).fill('Varones de la prueba');
     await form.getByRole('textbox').nth(1).fill('Guardada para verla otra vez');
-    await form.getByRole('button', { name: 'Guardar cohorte' }).click();
+    await form.getByRole('button', { name: 'Guardar', exact: true }).click();
     report.saved = await readDone(page, 'Cohorte creada');
     await openSearch(page, 'Cohortes guardadas');
     const row = page.getByRole('row').filter({ hasText: 'Varones de la prueba' });
