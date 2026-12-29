@@ -1,9 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { clean, createPatient, messages, readDone, settle, spa, staffSuite, viewports } from './staff';
+import { clean, createPatient, fixture, messages, readDone, rest, settle, spa, staffSuite, viewports } from './staff';
 
 // The pages that support uses to administer the system. Everybody is invented and the environment is destroyed afterwards.
-const { asStaff, checkLayout, prepareStaff, save, shot } = staffSuite('administracion', process.env.ADMINISTRATION_OUTPUT!);
+const { asStaff, checkLayout, prepareStaff, readState, save, shot } = staffSuite('administracion', process.env.ADMINISTRATION_OUTPUT!);
 
 const pages = [
   { address: 'system-administration', file: 'system', title: 'Administración del sistema' },
@@ -30,7 +30,7 @@ const readRows = async (page: Page) => (await page.locator('main tbody > tr, #si
 test('prepare who administers', async ({ context }) => {
   test.setTimeout(420_000);
   const { location } = await prepareStaff(context.request, {
-    enfermera: ['SIHSALUS Login', 'Provider', 'Enfermera'], soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
+    clave: ['SIHSALUS Login', 'Provider', 'Enfermera'], enfermera: ['SIHSALUS Login', 'Provider', 'Enfermera'], soporte: ['SIHSALUS Login', 'Provider', 'SIHSALUS Soporte'],
   });
   for (const [gender, givenName] of [['F', 'Celinda'], ['F', 'Maruja'], ['M', 'Teodoro']]) {
     await createPatient(context.request, location, { birthdate: '1990-04-12', gender }, { familyName: 'Cohorte', familyName2: 'Prueba', givenName });
@@ -136,5 +136,47 @@ test('a nurse is not taken to administer the system', async ({ browser }) => {
     }
     report.seen = seen;
     save('nurse-pages', seen);
+  });
+});
+
+test('a password that the server would change is refused, and any other one works', async ({ browser }) => {
+  test.setTimeout(300_000);
+  await asStaff(browser, 'clave', 'password', async ({ api, page, report }) => {
+    const { password: current, username } = readState().users.clave;
+    const [refused, chosen] = ['Sintetica1&2', 'Sintetica12'];
+    // Each attempt has its own cookies, as somebody who has just arrived.
+    const opens = async (password: string) => {
+      const context = await browser.newContext({ baseURL: fixture.baseURL });
+      const headers = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
+      const { authenticated } = await (await context.request.get(`${rest}/session`, { headers })).json();
+      await context.close();
+      return authenticated as boolean;
+    };
+    const change = async (oldPassword: string, newPassword: string) =>
+      (await api.post(`${rest}/password`, { data: { newPassword, oldPassword } })).status();
+
+    await page.goto(`${spa}/change-password`);
+    const write = (label: string, text: string) => page.getByLabel(label, { exact: true }).fill(text);
+    await page.getByLabel('Contraseña anterior', { exact: true }).waitFor({ timeout: 90_000 });
+    await write('Contraseña anterior', current);
+    await write('Nueva contraseña', refused);
+    await write('Confirmar nueva contraseña', refused);
+    await page.getByText('La contraseña no puede llevar &, < ni >').waitFor();
+    await shot(page, 'password-refused', true);
+    await page.locator('button[type=submit]').click();
+    await settle(page);
+    expect(await opens(current), 'nothing has changed').toBe(true);
+
+    await write('Nueva contraseña', chosen);
+    await write('Confirmar nueva contraseña', chosen);
+    await page.locator('button[type=submit]').click();
+    await expect.poll(() => opens(chosen), { timeout: 60_000 }).toBe(true);
+    await shot(page, 'password-changed', true);
+
+    // Why it is refused: the server keeps another password, and nobody could log in with the one that was chosen.
+    report.changedInTheServer = await change(chosen, refused);
+    report.opensWithTheChosen = await opens(refused);
+    report.opensWithAnother = await opens(refused.replace('&', '&amp;'));
+    expect.soft(report, 'the server rewrites the password').toMatchObject({ opensWithAnother: true, opensWithTheChosen: false });
   });
 });

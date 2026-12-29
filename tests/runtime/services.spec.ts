@@ -818,3 +818,47 @@ test('support registers and corrects a patient with the data of MINSA', async ({
     await shot(page, 'minsa-card', true);
   }, { serviceWorkers: 'block' });
 });
+
+// ---------- Pharmacy ----------
+
+const companionAttribute = '710da0b9-e15f-47f0-827a-e97f1937c81d';
+
+test('the pharmacy starts the visit of a child with the adult who comes with them', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'farmacia', 'pharmacy-child', async ({ admin, page, report }) => {
+    const { location } = readState();
+    const birthdate = new Date(Date.now() - 3 * 365 * 86_400_000).toISOString().slice(0, 10);
+    const child = await createPatient(admin, location, { birthdate, gender: 'M' }, { familyName: 'Recetas', familyName2: 'Sintetico', givenName: 'Nicanor' });
+    const adult = await json(admin, 'person', {
+      birthdate: '1990-05-14', gender: 'F', names: [{ familyName: 'Recetas', familyName2: 'Sintetica', givenName: 'Eufrasia', preferred: true }],
+    });
+    await page.goto(`${spa}/dispensing`);
+    await page.getByRole('button', { name: 'Registrar receta manualmente' }).click({ timeout: 90_000 });
+    await page.getByRole('searchbox', { name: /Buscar paciente por nombre/ }).filter({ visible: true }).last().fill('Nicanor Recetas');
+    const result = page.getByRole('banner').filter({ hasText: 'Nicanor Recetas' }).filter({ visible: true }).last();
+    await result.waitFor({ timeout: 60_000 });
+    await settle(page);
+    await result.getByRole('button', { name: 'Iniciar consulta' }).click();
+    await page.getByText('Iniciar una consulta', { exact: true }).filter({ visible: true }).first().waitFor();
+    await settle(page);
+    report.visitForm = clean(await page.locator('form').filter({ visible: true }).last().innerText());
+    await shot(page, 'pharmacy-visit', true);
+
+    await page.getByRole('button', { name: 'Seleccionar persona existente' }).filter({ visible: true }).last().click();
+    await page.getByRole('searchbox', { name: 'Buscar persona' }).filter({ visible: true }).last().fill('Eufrasia');
+    await page.getByText('Eufrasia Recetas').filter({ visible: true }).first().waitFor();
+    await checkLayout(page, 'pharmacy-companion', 'body');
+    await page.getByRole('button', { name: 'Seleccionar', exact: true }).filter({ visible: true }).last().click();
+    await page.getByText('Acompañante de esta consulta').filter({ visible: true }).first().waitFor();
+    await settle(page);
+    await shot(page, 'pharmacy-companion-chosen', true);
+    await page.locator('button[type=submit]').filter({ hasText: 'Iniciar consulta', visible: true }).last().click();
+    await expect.poll(async () => {
+      const { results } = await json(admin, `visit?patient=${child}&includeInactive=false&v=custom:(attributes:(attributeType:(uuid),value))`);
+      return results[0]?.attributes.find(({ attributeType }: any) => attributeType.uuid === companionAttribute)?.value;
+    }, { timeout: 60_000 }).toBe(adult.uuid);
+    await settle(page);
+    report.messages = await messages(page);
+    await shot(page, 'pharmacy-visit-started', true);
+  });
+});
