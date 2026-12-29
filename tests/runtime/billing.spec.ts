@@ -221,7 +221,8 @@ test('support gives a price to the services, and disables one', async ({ browser
     const saveForm = async () => {
       await openForm(page).getByRole('button', { name: 'Guardar', exact: true }).click();
       await readDone(page, 'Servicio guardado');
-      await expect(page.locator('form').filter({ has: page.getByRole('button', { name: 'Guardar', exact: true }), visible: true })).toHaveCount(0);
+      // The message may be the one of the service before: the form only closes when the server has answered.
+      await expect(page.getByRole('textbox', { name: 'Nombre corto (opcional)', exact: true }).filter({ visible: true })).toHaveCount(0);
     };
     await openPage(page, administration, 'Servicios');
     report.withoutPrice = clean(await page.locator('main').innerText()).match(/\d+ servicios habilitados no tienen precio/)?.[0];
@@ -414,7 +415,9 @@ test('a cashier makes a bill, corrects it, charges it in two parts and prints it
     await expect.soft(billHeader(page).getByRole('button', { name: 'Imprimir' }), 'the focus stays in the page').toBeFocused();
     const paid = await readBill(admin, uuid);
     report.paid = paid;
-    expect(paid).toMatchObject({ status: 'PAID', payments: [{ method: methods.cash, tendered: 5 }, { method: methods.cash, tendered: 10 }] });
+    expect(paid.status).toBe('PAID');
+    // The server gives them in any order, and the page shows the first one first.
+    expect(paid.payments.map(({ method, tendered }) => [method, tendered]).sort()).toEqual([[methods.cash, 10], [methods.cash, 5]]);
     report.payments = await readAmounts(page, 'Pagos');
     await checkLayout(page, 'bill-paid');
 
@@ -648,7 +651,8 @@ test('the pages of the cash desk follow the width of a phone', async ({ browser 
     report.saveButton = box;
     expect(box.x + box.width, 'the button fits').toBeLessThanOrEqual(viewports.phone.width);
     expect(box.y + box.height, 'the button is in sight').toBeLessThanOrEqual(viewports.phone.height);
-    await field(change, 'Cantidad').first().fill('4');
+    // The server keeps the lines of a new bill in any order.
+    await field(change.getByRole('listitem').filter({ hasText: services.consultation }), 'Cantidad').fill('4');
     await buttons.click();
     await expect.poll(() => balanceOf(page), { timeout: 60_000 }).toEqual(['Saldo', 'S/ 160.00']);
   });
