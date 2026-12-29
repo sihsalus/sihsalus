@@ -618,13 +618,10 @@ test('support sees the bills in the chart, and makes one there', async ({ browse
     await table(page, title).getByRole('link', { name: bill.number, exact: true }).click();
     await billHeader(page).waitFor({ timeout: 90_000 });
     await settle(page);
-    // The support role has every privilege of the cash desk but the one that removes a bill.
-    await billHeader(page).getByRole('button', { name: 'Eliminar cuenta' }).click();
-    await removeFor(page, 'Prueba de soporte');
-    await settle(page);
-    report.removal = [...await messages(page), clean((await dialog(page).allInnerTexts()).join(' '))].filter(Boolean);
-    report.removed = (await readBill(admin, bill.uuid)).voided;
-    await shot(page, 'support-removal');
+    // The support role has every privilege of the cash desk but the one that removes a bill, which nobody ever creates.
+    await expect(billHeader(page).getByRole('button', { name: 'Editar' })).toBeVisible();
+    await expect(billHeader(page).getByRole('button', { name: 'Eliminar cuenta' })).toHaveCount(0);
+    await shot(page, 'support-bill');
   });
 });
 

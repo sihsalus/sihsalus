@@ -34,6 +34,8 @@ export interface StaffSession {
 
 export const clean = (text: string) => text.replace(/\s+/g, ' ').trim();
 export const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString().replace('Z', '+0000');
+/** What the server's modules ask for without ever creating it. */
+const neverCreated = ['Delete Cashier Bills'];
 const passwords = [process.env.SMOKE_REPLACEMENT_PASSWORD!, process.env.SMOKE_INITIAL_PASSWORD!];
 
 export async function json(api: APIRequestContext, url: string, data?: unknown) {
@@ -345,7 +347,7 @@ export function staffSuite(name: string, output: string) {
         // A grant that is only proposed for the content package. It lives in this disposable database.
         const privileges = await readAll(api, 'privilege');
         // An app may also propose the privilege itself.
-        for (const privilege of proposed[profile].filter(name => name.startsWith('app:') && !privileges.has(name))) {
+        for (const privilege of proposed[profile].filter(name => (name.startsWith('app:') || neverCreated.includes(name)) && !privileges.has(name))) {
           privileges.set(privilege, (await json(api, 'privilege', { name: privilege, description: 'Synthetic runtime check of a proposed privilege' })).uuid);
         }
         expect(proposed[profile].filter(privilege => !privileges.has(privilege)), `privileges of ${profile}`).toEqual([]);
