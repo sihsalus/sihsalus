@@ -108,7 +108,7 @@ SQL
 
 # What this core has to prove now, among photos, services, inventory, billing, shifts, administration, beds and ward.
 # The others passed with the same pages. The ward goes after the beds, which start from a hospital without any.
-PHOTOS_CORE_SUITES=' administration '
+PHOTOS_CORE_SUITES=' services '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
@@ -275,7 +275,7 @@ SQL
     SMOKE_STATE="$STATE" SMOKE_SPEC=shifts.spec.ts SHIFTS_OUTPUT="$EVIDENCE/shifts" \
       timeout --kill-after=10s 3000s npm --prefix tests/runtime test >"$STATE/shifts.log" 2>&1 || photos_exit=$?
   fi
-  if [[ "$PHOTOS_CORE_SUITES" == *' administration '* ]]; then
+  if [[ "$PHOTOS_CORE_SUITES" == *' services '* ]]; then
     STAGE=administration
     echo "Runtime smoke ($MODE): look at the pages that administer the system"
     SMOKE_STATE="$STATE" SMOKE_SPEC=administration.spec.ts ADMINISTRATION_OUTPUT="$EVIDENCE/administration" \

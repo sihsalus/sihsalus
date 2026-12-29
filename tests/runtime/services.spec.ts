@@ -852,6 +852,11 @@ test('the pharmacy starts the visit of a child with the adult who comes with the
     await page.getByText('Acompañante de esta consulta').filter({ visible: true }).first().waitFor();
     await settle(page);
     await shot(page, 'pharmacy-companion-chosen', true);
+    const visitForm = page.locator('form').filter({ visible: true }).last();
+    await visitForm.getByRole('combobox', { name: 'Seleccione una UPSS' }).click();
+    await page.getByRole('option').filter({ hasText: 'CONSULTA EXTERNA' }).first().click();
+    await visitForm.getByRole('combobox', { name: /^Tipo de atención/ }).click();
+    await page.getByRole('option').filter({ visible: true }).first().click();
     await page.locator('button[type=submit]').filter({ hasText: 'Iniciar consulta', visible: true }).last().click();
     await expect.poll(async () => {
       const { results } = await json(admin, `visit?patient=${child}&includeInactive=false&v=custom:(attributes:(attributeType:(uuid),value))`);
