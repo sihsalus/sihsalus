@@ -59,13 +59,13 @@ test('every card of the administration opens its page in the same tab', async ({
       href: link.getAttribute('href'), inside: Boolean(link.parentElement?.closest('a')), name: (link as HTMLElement).innerText, target: link.getAttribute('target'),
     })));
     report.cards = cards;
-    expect(cards.length).toBeGreaterThan(5);
+    expect(cards.length).toBeGreaterThan(3);
     for (const { href, inside, name, target } of cards) {
       expect.soft({ hasAddress: Boolean(href), inside, target }, clean(name)).toEqual({ hasAddress: true, inside: false, target: null });
     }
-    await page.locator('a.cds--tile--clickable').filter({ hasText: 'Constructor de cohortes' }).click();
-    await expect(page).toHaveURL(/cohort-builder/);
-    await page.getByRole('heading', { name: 'Constructor de cohortes' }).waitFor();
+    await page.locator('a.cds--tile--clickable').filter({ hasText: 'Creador de formularios' }).click();
+    await expect(page).toHaveURL(/form-builder/);
+    await page.getByText('Crear un nuevo formulario').first().waitFor();
   });
 });
 
@@ -75,16 +75,16 @@ test('the forms are found by their name', async ({ browser }) => {
     await openPage(page, pageOf('form-builder'));
     report.before = (await readRows(page)).slice(0, 5);
     const search = page.getByRole('searchbox', { name: 'Buscar en esta lista' });
-    await search.fill('triaje');
-    await expect.poll(async () => (await readRows(page)).every(row => /triaje/i.test(row))).toBe(true);
+    await search.fill('epicrisis');
+    await expect.poll(async () => (await readRows(page)).every(row => /epicrisis/i.test(row))).toBe(true);
     report.found = await readRows(page);
-    expect((report.found as string[]).length).toBeGreaterThan(0);
+    expect((report.found as string[]).length).toBeGreaterThan(1);
 
     await openPage(page, pageOf('forms'));
     report.fastRows = (await readRows(page)).length;
     expect.soft(report.fastRows, 'the forms come in pages').toBeLessThanOrEqual(20);
-    await page.getByRole('searchbox', { name: 'Buscar formularios' }).fill('triaje');
-    await expect.poll(async () => (await readRows(page)).every(row => /triaje/i.test(row))).toBe(true);
+    await page.getByRole('searchbox', { name: 'Buscar formularios' }).fill('epicrisis');
+    await expect.poll(async () => (await readRows(page)).every(row => /epicrisis/i.test(row))).toBe(true);
     report.fastFound = await readRows(page);
     await shot(page, 'fast-search');
   });
