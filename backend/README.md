@@ -25,20 +25,31 @@ belongs to the [frontend build](../frontend/README.md). Runtime setup, including
 OCL token reconciliation, is described below; password
 policy is documented in the [forced-password-change contract](../docs/operations/forced-password-change.md).
 
-## Content 1.25.44
+## Content 1.26.0
 
-The distribution consumes published `sihsalus-content` 1.25.44. It adds
+The distribution consumes published `sihsalus-content` 1.26.0. The
+`Control de Niño Sano` encounter type now requires
+`app:hoja.clinica.cred.cursoVida.editar` to create, edit or void an encounter
+([#294](https://github.com/sihsalus/sihsalus-content/pull/294)).
+`SIHSALUS Consulta Externa`, `Enfermera` and `SIHSALUS Soporte` hold it;
+`Personal de Emergencia` can no longer write that type. Reading does not change
+and the neonatal encounter types remain unrestricted. The package also brings
+[complete answer lists, date validation and exclusive answers in forms (#291)](https://github.com/sihsalus/sihsalus-content/pull/291)
+and [aligned delivery lists in HOSP-007 and OBST-005 (#292)](https://github.com/sihsalus/sihsalus-content/pull/292).
+After adoption, verify with a synthetic child that an account without the
+privilege is refused, and that `SIHSALUS Consulta Externa` saves and reopens a
+CRED control.
+
+It keeps what 1.25.44 introduced:
 [temperature, pulse, respiratory rate and blood pressure ranges of NTS 238 for children (#284)](https://github.com/sihsalus/sihsalus-content/pull/284),
 [CRED access for `SIHSALUS Consulta Externa` and `Enfermera` (#283)](https://github.com/sihsalus/sihsalus-content/pull/283)
 with [the reads that the CRED page needs (#286)](https://github.com/sihsalus/sihsalus-content/pull/286),
 [the referral roles (#287)](https://github.com/sihsalus/sihsalus-content/pull/287)
 and [role lists that open without typing (#290)](https://github.com/sihsalus/sihsalus-content/pull/290).
-Users with those two roles gain CRED access when Initializer completes;
 `SIHSALUS Referencias` is not assigned to any account. Absolute limits of the
-vital signs do not change. After adoption, verify with a synthetic child that
-36.8 °C reads as normal, and that a CRED control saves and reopens.
+vital signs do not change.
 
-It keeps what 1.25.43 introduced: [verified OCL exports and birth-height decimals (#278)](https://github.com/sihsalus/sihsalus-content/pull/278)
+It also keeps what 1.25.43 introduced: [verified OCL exports and birth-height decimals (#278)](https://github.com/sihsalus/sihsalus-content/pull/278)
 and [native social-history and nursing form corrections (#280)](https://github.com/sihsalus/sihsalus-content/pull/280).
 Birth height accepts decimals in the canonical catalog while retaining its
 clinical UUID, Numeric datatype and cm unit. The package also preserves the
@@ -67,7 +78,7 @@ save/reload of 30.1 cm, nursing/breastfeeding creation and historical editing,
 text preservation at the boundary, and Social History attribution and reload.
 Preserve concept and form identities, OCL ordering and historical checksums.
 The content publisher's native installation and upgrade evidence is recorded in
-[the 1.25.44 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/51302474740).
+[the 1.26.0 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/52627474755).
 That evidence does not replace acceptance on the installed backend and frontend.
 
 A backend image rollback does not undo metadata already persisted by Initializer.
