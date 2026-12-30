@@ -16,7 +16,7 @@ CONTAINER_NAME="${CONTAINER_NAME:-sihsalus-db-master}"
 BACKUP_DIR="${BACKUP_DIR:-/home/${USER}/sihsalus-fullBackups}"
 BACKUP_FILE=""
 DB_VOLUME="${DB_VOLUME:-}"
-MARIADB_IMAGE="mariadb:10.11.7"
+MARIADB_IMAGE="mariadb:10.11.20"
 TEMP_DIR="/tmp/sihsalus-restore-$$"
 
 while [[ $# -gt 0 ]]; do

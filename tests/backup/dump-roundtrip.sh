@@ -21,7 +21,7 @@ docker run -d \
   --name "$CONTAINER_NAME" \
   -e MARIADB_ROOT_PASSWORD="$MYSQL_ROOT_PASSWORD" \
   -e MARIADB_DATABASE=openmrs \
-  mariadb:10.11.7 >/dev/null
+  mariadb:10.11.20 >/dev/null
 
 READY=false
 for _ in $(seq 1 60); do
