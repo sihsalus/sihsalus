@@ -52,7 +52,7 @@ def validate(model, baseline):
     assert "monitoring-network" in grafana["networks"], "missing_monitoring_network"
     assert grafana["depends_on"]["keycloak"]["condition"] == "service_healthy", "missing_keycloak_readiness"
     assert all(port.get("host_ip") == "127.0.0.1" for port in grafana["ports"]), "non_loopback_port"
-    assert grafana["image"] == "grafana/grafana:12.3", "unreviewed_grafana_image"
+    assert grafana["image"] == "grafana/grafana:13.4.1", "unreviewed_grafana_image"
 
 
 if __name__ == "__main__":

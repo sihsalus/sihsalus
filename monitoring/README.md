@@ -4,8 +4,8 @@ Stack de observabilidad para disponibilidad HTTP, recursos del host y contenedor
 
 ## Stack
 
-- **Grafana** - Dashboards y alertas (v12.3)
-- **Prometheus** - Series de tiempo (métricas) - v3.2.1
+- **Grafana** - Dashboards y alertas (v13.4)
+- **Prometheus** - Series de tiempo (métricas) - v3.17.0
 - **Loki** - Agregador de logs (búsqueda rápida)
 - **Alloy** - Colector opcional de logs Docker
 - **Blackbox Exporter** - Probes de disponibilidad (health checks)
@@ -49,7 +49,7 @@ docker compose --profile monitoring up -d
 
 ### Grafana
 
-**Imagen**: `grafana/grafana:12.3`
+**Imagen**: `grafana/grafana:13.4.1`
 
 **Rol**: Visualización, dashboards, alertas.
 
@@ -85,7 +85,7 @@ GRAFANA_ROOT_URL=http://localhost:3001   # URL base (para links)
 
 ### Prometheus
 
-**Imagen**: `prom/prometheus:v3.2.1`
+**Imagen**: `prom/prometheus:v3.17.0`
 
 **Rol**: Base de datos de series de tiempo. Recolecta métricas cada 15 segundos.
 
