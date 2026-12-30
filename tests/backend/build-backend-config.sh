@@ -75,7 +75,7 @@ def validate_structure(source):
     assert "BUILD_DIGEST: ${{ steps.build.outputs.digest }}" in step("Resolve backend image for verification", source)
     assert "REUSE_DIGEST: ${{ steps.reuse.outputs.digest }}" in step("Resolve backend image for verification", source)
     assert "if:" not in step("Resolve backend image for verification", source)
-    build = block(source, "uses: docker/build-push-action@v7")
+    build = block(source, "uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0")
     assert "if: steps.request.outputs.mode == 'build'" in build
     assert "cache-to: type=gha,scope=backend,mode=max,ignore-error=true" in build
     assert "continue-on-error" not in build
