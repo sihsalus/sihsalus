@@ -300,7 +300,7 @@ test('triage measures the vital signs and gives a priority', async ({ browser })
     const problems = priority.getByRole('list', { name: 'Problemas que coinciden' }).getByRole('button');
     report.problems = (await problems.allInnerTexts()).map(clean);
     await shot(page, 'triage-problems');
-    await problems.filter({ hasText: 'no cardiogénico' }).click();
+    await problems.filter({ hasText: 'de tipo muscular' }).click();
     // Less urgent than what the vital signs say: it needs a reason.
     await priority.locator('label').filter({ hasText: 'Prioridad III' }).click();
     const explanation = priority.getByRole('textbox', { name: '¿Por qué elige una prioridad menos urgente?' });
@@ -311,7 +311,7 @@ test('triage measures the vital signs and gives a priority', async ({ browser })
     await notice(page, 'Paciente enviado a atención con prioridad II').waitFor();
     await expect.soft(rowWith(page, 'Rosalia')).toContainText('Prioridad II', { timeout: 10_000 });
     report.row = await readRow(page, 'Rosalia');
-    for (const text of ['Espera atención', 'Prioridad II', 'Dolor torácico no cardiogénico']) {
+    for (const text of ['Espera atención', 'Prioridad II', 'Dolor torácico de tipo muscular, sin características anginosas']) {
       expect.soft(JSON.stringify(report.row), `the list says ${text}`).toContain(text);
     }
     report.care = await readCare(admin, readPatients().triage);
@@ -330,11 +330,11 @@ test('a healthy infant is not taken for a serious patient', async ({ browser }) 
     await priority.getByRole('textbox', { name: 'Motivo de consulta' }).fill('Tos desde ayer');
     await priority.getByRole('button', { name: 'Enviar a atención' }).click();
     await priority.getByText('Elija una prioridad.').waitFor();
-    await priority.locator('label').filter({ hasText: 'Prioridad IV' }).click();
+    await priority.locator('label').filter({ hasText: 'Prioridad V' }).click();
     await priority.getByRole('button', { name: 'Enviar a atención' }).click();
-    await notice(page, 'Paciente enviado a atención con prioridad IV').waitFor();
+    await notice(page, 'Paciente enviado a atención con prioridad V').waitFor();
     // Long before the refresh of every 30 seconds.
-    await expect.soft(rowWith(page, 'Mateo')).toContainText('Prioridad IV', { timeout: 10_000 });
+    await expect.soft(rowWith(page, 'Mateo')).toContainText('Prioridad V', { timeout: 10_000 });
     report.row = await readRow(page, 'Mateo');
   });
 });
@@ -366,7 +366,7 @@ test('the staff of emergency write the attention, an evolution and the exit', as
     expect.soft(report.form, 'the vital signs of the triage are in sight').toContain('38.4');
     expect.soft(report.form).not.toContain('No se pudo mostrar esta información');
     report.reason = await page.locator('#emergency-note-visitReason').inputValue();
-    expect.soft(report.reason, 'the reason of the triage comes with the patient').toContain('Dolor torácico no cardiogénico');
+    expect.soft(report.reason, 'the reason of the triage comes with the patient').toContain('Dolor torácico de tipo muscular, sin características anginosas');
     await saveNote.click();
     await page.getByText('Escriba el tiempo de enfermedad.').waitFor();
     report.required = await requirements(page);
