@@ -16,6 +16,10 @@ cd "$ROOT"
 docker context show
 [[ "$(docker context show)" == default ]] || exit 2
 docker info --format '{{.ServerVersion}}'
+if [[ "$(command -v docker)" == /usr/bin/docker ]]; then
+  [[ "$MODE" == local ]] && exec bash tests/runtime/fua.sh after
+  exec bash tests/runtime/fua.sh before
+fi
 umask 077
 STATE="${SMOKE_STATE:?the fixture launcher must prepare synthetic state}"
 EVIDENCE="$ROOT/runtime-smoke-results/$MODE"
