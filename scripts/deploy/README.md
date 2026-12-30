@@ -53,6 +53,44 @@ versiones y tres días, además de imágenes en uso, candidatas y recuperación.
 No se ejecuta `docker image prune`, no se eliminan volúmenes y no se necesitan
 commits ni PR por cada tarea de mantenimiento local.
 
+## Generador de FUA en QLTY
+
+Para una imagen de FUA ya aprobada y precargada en el nodo, ejecutar desde el
+checkout instalado. Definir `TOOLS` con la ruta a `scripts/deploy` de la
+revisión aprobada para la operación. El ensayo usa el servicio actual y valida
+el candidato sin iniciarlo.
+
+```bash
+python3 "$TOOLS/deploy-qlty-fua.py" --commit "$FUA_COMMIT" \
+  --image-id "$FUA_ID" --previous-image-id "$INSTALLED_ID"
+```
+
+`FUA_COMMIT` es la revisión completa del generador. Los dos ID son los valores
+`.Id` de Docker con prefijo `sha256:`. La referencia local permite probar en
+QLTY la imagen revisada sin publicar un alias global. Verificar previamente
+la procedencia y la integridad del archivo transferido, el análisis de la
+imagen, las pruebas del PDF y la compatibilidad del esquema en ambos sentidos.
+Los metadatos OCI contrastan la selección y no certifican quién la construyó.
+La operación requiere el perfil `fua`, una selección vigente verificada, la
+misma revisión de distribución y 2 GiB libres después de cargar la imagen.
+
+Con autorización para la versión, la ventana sin actividad y la recuperación,
+repetir con `--apply`. El bloqueo cubre el respaldo y el cambio. Se cifra
+`pg_dump` y se comprueba la restauración en un PostgreSQL aislado en memoria.
+Para esta prueba se admiten bases menores de 128 MiB. Los respaldos quedan en
+`~/.local/share/sihsalus/backups/qlty-fua-update/`, con checksum y referencia
+a la clave de respaldos existente. Conservar la clave por separado. La
+herramienta se detiene ante una clave ausente o una restauración fallida.
+
+Solo se recrea `fua-generator`. Se verifican su salud interna, la ruta pública,
+la identidad de las tablas y la continuidad de los demás contenedores. Ante
+un fallo después de seleccionar la imagen, se intenta recuperar solo el
+generador anterior y se vuelve a verificar. Un error exige revisar el historial
+incluso si se recuperó el servicio. El comando `deploy.py rollback` sigue
+reservado al frontend. Una migración o un cambio de datos requiere otro
+procedimiento y autorización para restaurar la base. La aceptación clínica
+con el perfil de Digitadores FUA se registra por separado.
+
 ## Backend y content
 
 ```bash

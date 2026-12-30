@@ -156,19 +156,26 @@ def verify_external(candidate, root, public_url):
 
 
 def apply(candidate, current, root, state, components, public_url, *,
-          backend_wait_seconds=releases.DEFAULT_BACKEND_WAIT_SECONDS):
+          backend_wait_seconds=releases.DEFAULT_BACKEND_WAIT_SECONDS, verify_component=None):
+    fua = components == [releases.FUA_GENERATOR]
+    releases.require(not fua or callable(verify_component), "FUA requires application and database verification")
+
+    def verify(selected):
+        if verify_component is not None:
+            releases.require(verify_component(selected) is not False, "Component verification failed")
+        verify_external(selected, root, public_url)
+
     try:
         releases.apply_release(candidate, current, root, services=components, state=state,
-                               backend_wait_seconds=backend_wait_seconds,
-                               verify=lambda: verify_external(candidate, root, public_url))
+                               backend_wait_seconds=backend_wait_seconds, verify=lambda: verify(candidate))
     except BaseException:
         attempted = env_value(root, "SIHSALUS_RELEASE_MANIFEST") == str(state / (releases.manifest_digest(candidate) + ".json"))
-        if components == ["frontend"] and attempted:
-            print("La actualización falló; recuperando el frontend anterior…", file=sys.stderr, flush=True)
+        if (components == ["frontend"] or fua) and attempted:
+            print(f"Recuperando la imagen anterior de {components[0]}…", file=sys.stderr, flush=True)
             recovery = candidate_release(current, root)
             releases.apply_release(recovery, candidate, root, rollback=True, services=components, state=state,
-                                   verify=lambda: verify_external(recovery, root, public_url))
-            print("Frontend anterior recuperado.", file=sys.stderr)
+                                   verify=lambda: verify(recovery))
+            print(f"Imagen anterior de {components[0]} recuperada.", file=sys.stderr)
         elif attempted:
             print("Actualización detenida. Revisar migraciones y respaldo antes de revertir el backend.", file=sys.stderr)
         raise
