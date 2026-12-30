@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Solo para medir: la imagen publicada con las dos clases del parche compiladas.
+# Solo para medir: la imagen publicada con la clase del parche compilada.
 ARG BASE
 FROM ${BASE}
 USER root
@@ -11,7 +11,11 @@ RUN set -eu; \
     api="$(ls WEB-INF/lib/openmrs-api-2*.jar)"; echo "api=$api"; \
     mkdir out; javac -nowarn -proc:none --release 8 -cp 'WEB-INF/lib/*' -d out *.java; \
     (cd out && jar uf "../$api" org); \
+    jar xf "$api" applicationContext-service.xml; \
+    sed -i 's#^\t<bean class="org.openmrs.api.impl.GlobalLocaleList" id="globalLocaleList"/>#&\n\t<bean class="org.openmrs.api.context.ServiceTypeDeclarer"/>#' applicationContext-service.xml; \
+    test "$(grep -c ServiceTypeDeclarer applicationContext-service.xml)" = 1; \
+    jar uf "$api" applicationContext-service.xml; \
     jar u0f "$war" "$api"; \
     chown "$owner" "$war"; chmod "$mode" "$war"; \
-    echo "clases=$(jar tf "$api" | grep -c NonInitializingBeanContainer)"
+    echo "clases=$(jar tf "$api" | grep -c ServiceTypeDeclarer)"
 USER 1001

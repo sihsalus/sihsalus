@@ -55,3 +55,6 @@ echo "VOLCADOS $(grep -c '^#####' volcados.txt)"
 consulta
 docker logs sihsalus-backend 2>&1 | grep -c '^ERROR' | sed 's/^/ERRORES en el registro: /' || true
 docker logs sihsalus-backend 2>&1 | grep '^ERROR' | sed -E 's/\|[0-9T:.,-]+\|//' | cut -c1-160 | sort | uniq -c | sort -rn | head -8 || true
+docker logs sihsalus-backend 2>&1 | grep -E 'Declared the type|cannot be started|UnsatisfiedDependency|NoUniqueBean|Error (while )?(starting|trying to start)' | cut -c1-260 | sort | uniq -c | head -20 || true
+curl -fsS -m 60 -u "admin:$ADMIN" -G http://127.0.0.1:8080/openmrs/ws/rest/v1/module --data 'v=custom:(uuid,started)&limit=100' \
+  | jq -r '"MODULOS \([.results[]|select(.started)]|length) iniciados de \(.results|length)"'
