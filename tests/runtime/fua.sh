@@ -13,6 +13,8 @@ git merge -q --no-edit origin/chore/safe-dependencies-20261230
 if [[ "$1" == after ]]; then
   git merge -q --no-edit origin/fix/close-pdf-browser-20261230
   git merge -q --no-edit origin/fix/fua-production-safe-startup
+  git merge -q --no-edit origin/fix/sign-with-server-key-20261230
+  git merge -q --no-edit origin/fix/pdf-verification-diagnostics
 fi
 echo "FUA $1: $(git log --oneline -1)"
 if [[ "$1" == after ]]; then
