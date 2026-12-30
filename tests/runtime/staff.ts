@@ -418,7 +418,7 @@ export function staffSuite(name: string, output: string) {
         const url = new URL(response.url());
         const body = response.request().method() === 'POST' ? (await response.text().catch(() => '')).slice(0, 300) : '';
         problems.add(`${response.request().method()} ${response.status()} ${url.pathname} ${body}`.trim());
-      } else if (response.url().includes('/emrapi/inpatient/')) {
+      } else if (/\/emrapi\/(inpatient|maternal)\//.test(response.url())) {
         // This module answers 200 with its error written where the list should be.
         const answer = await response.json().catch(() => ({ results: [] }));
         if (!Array.isArray(answer.results)) {

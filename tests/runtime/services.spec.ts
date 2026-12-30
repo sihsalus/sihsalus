@@ -49,6 +49,8 @@ const imagingServiceGrant = [
 const maternalGrant = [
   'app:hoja.clinica.controlPrenatal', 'app:hoja.clinica.controlPrenatal.editar', 'app:hoja.clinica.partoPuerperio',
   'app:hoja.clinica.partoPuerperio.editar', 'app:hoja.clinica.atencionPostnatal',
+  // Without it the children linked to the mother cannot be read (docs/contracts/hospital-access-profiles.md of the content).
+  'View Metadata Via Mapping',
 ];
 // The same happens with these programmes.
 const programmesGrant = ['psicologia', 'terapiaFisica', 'tamizajes', 'prevencionCancer', 'planificacionFamiliar', 'odontologia']
@@ -1141,6 +1143,8 @@ test('the pages of a pregnant woman show all her controls', async ({ browser }) 
     const summary = page.locator('dl').filter({ hasText: 'Última menstruación' });
     await summary.waitFor();
     report.summary = clean(await summary.innerText());
+    report.children = clean(await page.getByRole('heading', { name: 'Hijos vinculados' }).locator('xpath=..').innerText());
+    expect.soft(report.children).toContain('No hay un vínculo madre–hijo registrado');
     expect.soft(report.summary, 'the weeks of today').toMatch(/24 semanas y 3 días/);
     expect.soft(report.summary).toMatch(/Fecha probable de parto/);
     await checkLayout(page, 'maternal-summary');
