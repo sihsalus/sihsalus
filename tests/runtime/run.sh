@@ -108,7 +108,7 @@ SQL
 
 # What this core has to prove now, among photos, services, inventory, billing, shifts, administration, beds and ward.
 # The others passed with the same pages. The ward goes after the beds, which start from a hospital without any.
-PHOTOS_CORE_SUITES=' services '
+PHOTOS_CORE_SUITES=' triage '
 
 # Only on this branch. The inventory module of the image does not run its own rules when it is asked through REST. This
 # suite builds the branch that repairs it, with every test: its own workflow only runs the ones of the api part.
@@ -238,6 +238,12 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
       timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/photos.log" 2>&1 || photos_exit=$?
   fi
   # The photos are quick, so this core also serves the other areas.
+  if [[ "$PHOTOS_CORE_SUITES" == *' triage '* ]]; then
+    STAGE=triage
+    echo "Runtime smoke ($MODE): two appointments on the same day, from the arrival to the queue of each service"
+    SMOKE_STATE="$STATE" SMOKE_SPEC=triage.spec.ts TRIAGE_OUTPUT="$EVIDENCE/triage" \
+      timeout --kill-after=10s 2400s npm --prefix tests/runtime test >"$STATE/triage.log" 2>&1 || photos_exit=$?
+  fi
   if [[ "$PHOTOS_CORE_SUITES" == *' services '* ]]; then
     STAGE=services
     echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
