@@ -102,15 +102,18 @@ seguridad que los mantenedores deben revisar antes de incorporarlos.
 
 ## Excepciones acotadas de Spring
 
-El catálogo define nueve alcances exactos de
+El catálogo define once alcances exactos de
 `ghcr.io/sihsalus/sihsalus-backend`, `linux/amd64`, clase `lang-pkgs`,
-ecosistema `jar`: Spring Framework 5.3.39 (`spring-core`, `spring-expression`,
-`spring-web` y `spring-webmvc`; dos CRITICAL y siete HIGH). Responsable:
+ecosistema `jar`: Spring Framework 5.3.39 (`spring-beans`, `spring-core`,
+`spring-expression`, `spring-web` y `spring-webmvc`; tres CRITICAL y ocho HIGH). Responsable:
 `@Duvet05`; seguimiento: [#323](https://github.com/sihsalus/sihsalus/issues/323).
 Son excepciones `platform`: ninguna release mantenida de Spring 5.3 las corrige,
 OpenMRS Core 2.8.x y 2.9.x siguen en 5.3.39 y la corrección llega con Core 3.0
 (Spring 7, Jakarta), aún sin release. El período va del 05/11/2026 al 03/02/2027
-UTC inclusive; desde el 04/02/2027 la promoción vuelve a bloquearse. Su uso en
+UTC inclusive; desde el 04/02/2027 la promoción vuelve a bloquearse. Dos alcances
+se añadieron el 29/12/2026, cuando el escaneo empezó a reportarlos, y vencen el
+mismo 03/02/2027: CVE-2026-59282 (`spring-beans`, HIGH) y CVE-2026-59313
+(`spring-webmvc`, CRITICAL). Su uso en
 producción y la validación previa en DEV/QLTY requieren revisión humana
 explícita de riesgos, versión y ambiente.
 La validación del JSON no constituye esa aprobación ni autoriza un despliegue.
