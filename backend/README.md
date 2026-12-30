@@ -25,22 +25,36 @@ belongs to the [frontend build](../frontend/README.md). Runtime setup, including
 OCL token reconciliation, is described below; password
 policy is documented in the [forced-password-change contract](../docs/operations/forced-password-change.md).
 
-## Content 1.26.0
+## Content 1.26.1
 
-The distribution consumes published `sihsalus-content` 1.26.0. The
-`Control de Niño Sano` encounter type now requires
-`app:hoja.clinica.cred.cursoVida.editar` to create, edit or void an encounter
-([#294](https://github.com/sihsalus/sihsalus-content/pull/294)).
+The distribution consumes published `sihsalus-content` 1.26.1.
+Hospitalization declares the patient dispositions that EMRAPI requires and its
+five discharge reasons, and admission to a ward has its own encounter type, so
+saving a form no longer moves the patient out of the ward
+([#293](https://github.com/sihsalus/sihsalus-content/pull/293)).
+`Personal de Emergencia` can end an admission, and the new roles
+`SIHSALUS Hospitalización` and `SIHSALUS Caja` open the wards and the charges;
+neither is assigned to any account
+([#295](https://github.com/sihsalus/sihsalus-content/pull/295)).
+CRED forms compute age from the birth date, ask for the weeks of prematurity to
+correct it and compute the Huanca schedule from the NTS 238 table
+([#288](https://github.com/sihsalus/sihsalus-content/pull/288)).
+The package also declares `App: Can generate a Patient Identity Sticker`, so a
+new database no longer stops while loading the roles that use it
+([#298](https://github.com/sihsalus/sihsalus-content/pull/298)).
+After adoption, verify with synthetic data that a ward admission survives
+saving a form, and that a CRED form shows the computed age.
+
+It keeps what 1.26.0 introduced: the `Control de Niño Sano` encounter type
+requires `app:hoja.clinica.cred.cursoVida.editar` to create, edit or void an
+encounter ([#294](https://github.com/sihsalus/sihsalus-content/pull/294)).
 `SIHSALUS Consulta Externa`, `Enfermera` and `SIHSALUS Soporte` hold it;
-`Personal de Emergencia` can no longer write that type. Reading does not change
-and the neonatal encounter types remain unrestricted. The package also brings
+`Personal de Emergencia` cannot write that type. Reading does not change and
+the neonatal encounter types remain unrestricted. That version also brought
 [complete answer lists, date validation and exclusive answers in forms (#291)](https://github.com/sihsalus/sihsalus-content/pull/291)
 and [aligned delivery lists in HOSP-007 and OBST-005 (#292)](https://github.com/sihsalus/sihsalus-content/pull/292).
-After adoption, verify with a synthetic child that an account without the
-privilege is refused, and that `SIHSALUS Consulta Externa` saves and reopens a
-CRED control.
 
-It keeps what 1.25.44 introduced:
+It also keeps what 1.25.44 introduced:
 [temperature, pulse, respiratory rate and blood pressure ranges of NTS 238 for children (#284)](https://github.com/sihsalus/sihsalus-content/pull/284),
 [CRED access for `SIHSALUS Consulta Externa` and `Enfermera` (#283)](https://github.com/sihsalus/sihsalus-content/pull/283)
 with [the reads that the CRED page needs (#286)](https://github.com/sihsalus/sihsalus-content/pull/286),
@@ -78,7 +92,7 @@ save/reload of 30.1 cm, nursing/breastfeeding creation and historical editing,
 text preservation at the boundary, and Social History attribution and reload.
 Preserve concept and form identities, OCL ordering and historical checksums.
 The content publisher's native installation and upgrade evidence is recorded in
-[the 1.26.0 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/52627474755).
+[the 1.26.1 publication run](https://github.com/sihsalus/sihsalus-content/actions/runs/52651358398).
 That evidence does not replace acceptance on the installed backend and frontend.
 
 A backend image rollback does not undo metadata already persisted by Initializer.
