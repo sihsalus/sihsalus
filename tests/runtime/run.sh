@@ -137,7 +137,23 @@ timeout --kill-after=10s 1800s "${COMPOSE[@]}" build "${BUILD[@]}" >"$STATE/buil
 STAGE=bootstrap
 STARTED=true
 echo "Runtime smoke ($MODE): wait at most 45 minutes for fresh OpenMRS readiness"
+CURRENT=("${COMPOSE[@]}")
+if [[ "$(command -v docker)" == /usr/bin/docker ]]; then
+  # Test branch only: create the clinical database with the release in use today.
+  docker pull --quiet mariadb:10.11.7
+  printf 'services:\n  db:\n    image: mariadb:10.11.7\n' >"$STATE/previous.yml"
+  COMPOSE+=(-f "$STATE/previous.yml")
+fi
 timeout --kill-after=10s 2800s "${COMPOSE[@]}" up --no-build --pull never --wait --wait-timeout 2700 >"$STATE/startup.log" 2>&1
+if [[ "$(command -v docker)" == /usr/bin/docker ]]; then
+  summary() { docker exec "$PROJECT-db" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mariadb -u"$MYSQL_USER" -D openmrs -N -B -e "select version(); select count(*) from information_schema.tables where table_schema=database(); select count(*) from concept; select count(*) from liquibasechangelog; select count(*) from users"' | tr '\n' ' '; }
+  echo "UPGRADE previous: $(summary)"
+  COMPOSE=("${CURRENT[@]}")
+  timeout 200s "${COMPOSE[@]}" stop backend db >>"$STATE/startup.log" 2>&1
+  timeout --kill-after=10s 1500s "${COMPOSE[@]}" up --no-build --pull never --wait --wait-timeout 1400 >>"$STATE/startup.log" 2>&1
+  echo "UPGRADE current: $(summary)"
+  docker logs "$PROJECT-db" 2>&1 | grep -iE 'error|warn|upgrade' | tail -15 | cut -c1-220
+fi
 STAGE=health
 for endpoint in startup ready; do
   curl_exit=0
