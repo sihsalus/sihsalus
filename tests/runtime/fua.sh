@@ -10,7 +10,10 @@ if [[ "$1" == before ]]; then
   git checkout -q -- .
 fi
 git merge -q --no-edit origin/chore/safe-dependencies-20261230
-[[ "$1" == before ]] || git merge -q --no-edit origin/fix/close-pdf-browser-20261230
+if [[ "$1" == after ]]; then
+  git merge -q --no-edit origin/fix/close-pdf-browser-20261230
+  git merge -q --no-edit origin/fix/fua-production-safe-startup
+fi
 echo "FUA $1: $(git log --oneline -1)"
 if [[ "$1" == after ]]; then
   npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tail -3
@@ -44,3 +47,13 @@ T
 docker cp pdf.ts fua:/FUA_Generator/pdf.ts >/dev/null
 docker exec fua npx ts-node pdf.ts 2>&1 | grep -E '^FUA|rror' | cut -c1-300
 docker logs fua 2>&1 | grep -iE 'error' | head -5 | cut -c1-200 || true
+if [[ "$1" == after ]]; then
+  db() { docker exec -e PGPASSWORD=synthetic fua-db psql -h 127.0.0.1 -U fua -d fua -Atc "$1"; }
+  echo "FUA tablas=$(db "select count(*) from pg_tables where schemaname='public'")"
+  db "create table keep_me(id int); insert into keep_me values (1)" >/dev/null
+  before="$(db "select string_agg(oid::text, ',' order by oid) from pg_class where relkind='r' and relnamespace='public'::regnamespace")"
+  docker restart fua >/dev/null; sleep 25
+  after="$(db "select string_agg(oid::text, ',' order by oid) from pg_class where relkind='r' and relnamespace='public'::regnamespace")"
+  [[ "$before" == "$after" ]] && echo "FUA tablas iguales tras reiniciar" || echo "FUA tablas cambiaron"
+  docker exec fua node -e "fetch('http://localhost:3000/health').then(r=>console.log('FUA health tras reiniciar='+r.status))"
+fi
