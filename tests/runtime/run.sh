@@ -135,7 +135,7 @@ STAGE=build
 echo "Runtime smoke ($MODE): build current gateway, frontend wrapper and optional Keycloak"
 timeout --kill-after=10s 1800s "${COMPOSE[@]}" build "${BUILD[@]}" >"$STATE/build.log" 2>&1
 STARTED=true
-if [[ "$MODE" == keycloak ]]; then
+if [[ "$MODE" == keycloak && "$(command -v docker)" == /usr/bin/docker ]]; then
   # Test branch only: fill the identity database with the release in use today.
   STAGE=keycloak-previous
   cp -R oauth "$STATE/oauth-previous"
@@ -166,7 +166,7 @@ for endpoint in startup ready; do
   [[ "$status" == 200 ]]
 done
 assert_no_patients
-if [[ "$MODE" == keycloak ]]; then
+if [[ "$MODE" == keycloak && "$(command -v docker)" == /usr/bin/docker ]]; then
   STAGE=keycloak-upgraded
   new="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | head -1)"
   [[ "$new" == *26.8.4* ]]
