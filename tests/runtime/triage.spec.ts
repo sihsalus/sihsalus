@@ -221,12 +221,32 @@ test('a past diagnosis is called so, and says where it stays', async ({ browser 
     const form = page.locator('form').filter({ has: past }).last();
     report.form = clean(await form.innerText());
     if (!(await past.first().isChecked()) && (await past.first().isEnabled())) await form.locator('label').filter({ hasText: 'Diagnóstico pasado' }).click();
-    if (await past.first().isChecked()) {
-      await form.locator('label').filter({ hasText: /^Activo$/ }).click();
-      await expect.soft(form.getByText('Este registro quedará en Diagnósticos pasados')).toBeVisible();
-    }
+    const warning = form.getByText('Este registro quedará en Diagnósticos pasados');
+    await form.locator('label').filter({ hasText: /^Activa$/ }).click();
+    await expect.soft(warning).toBeVisible();
     report.formWithNotice = clean(await form.innerText());
     await checkLayout(page, 'past-diagnosis', 'form');
+    // A diagnosis that is over is saved without the warning, and is read among the past ones.
+    await form.locator('label').filter({ hasText: /^Inactiva$/ }).click();
+    await expect.soft(warning).toHaveCount(0);
+    await form.getByRole('combobox', { name: /^Antecedente/ }).fill('neumon');
+    const option = page.getByRole('option').filter({ visible: true }).first();
+    await option.waitFor({ timeout: 60_000 });
+    const chosen = clean(await option.innerText());
+    report.chosen = chosen;
+    await option.click();
+    await page.getByRole('button', { name: 'Guardar y cerrar' }).filter({ visible: true }).last().click();
+    await notice(page, /Antecedente guardado|No se pudo guardar/).waitFor({ timeout: 60_000 });
+    report.messages = await messages(page);
+    await settle(page);
+    await shot(page, 'past-diagnosis-saved', true);
+    report.saved = clean(await page.locator('main').last().innerText()).slice(0, 1500);
+    expect.soft(report.saved, 'the antecedent that was saved').toContain(chosen);
+    await page.goto(`${spa}/patient/${patient}/chart/Patient Summary`);
+    await page.getByText('Diagnósticos pasados').filter({ visible: true }).first().waitFor({ timeout: 60_000 }).catch(() => undefined);
+    await settle(page);
+    report.summary = clean(await page.locator('main').last().innerText()).slice(0, 2500);
+    await shot(page, 'past-diagnosis-summary', true);
     expect(fixture.mode).toBe('local');
     expect(readState().users.medico).toBeTruthy();
   });
