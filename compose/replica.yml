@@ -11,7 +11,7 @@ services:
   db-replic:
     logging: *bounded-logging
     container_name: sihsalus-db-replic
-    image: mariadb:10.11.7
+    image: mariadb:10.11.20
     restart: "unless-stopped"
     profiles: [ replica ]
     entrypoint: [ "bash", "/usr/local/bin/sihsalus-db-replica-entrypoint.sh" ]

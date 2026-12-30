@@ -15,7 +15,7 @@ operativos del repositorio y datos sintéticos:
 | Semillas | Restaurar archivos cifrados, validar checksum y contraseña, rechazar destinos no vacíos y rutas inseguras |
 | Restore físico | Comparar checksum y filas después del restore y verificar la recuperación del snapshot ante fallo |
 
-El restore físico usa MariaDB 10.11.7, igual que `restore_full.sh`. Crea un
+El restore físico usa MariaDB 10.11.20, igual que `restore_full.sh`. Crea un
 proyecto Compose y volúmenes propios, sin puertos publicados. El servicio
 `backend` del fixture es inerte: no inicia OpenMRS.
 

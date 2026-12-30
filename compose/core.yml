@@ -182,7 +182,7 @@ services:
   db:
     logging: *bounded-logging
     container_name: sihsalus-db-master
-    image: mariadb:10.11.7
+    image: mariadb:10.11.20
     restart: "unless-stopped"
     # Module migrations create audit triggers with the schema-scoped OpenMRS user.
     # Keep row-based binary logging without requiring global SUPER privileges.
