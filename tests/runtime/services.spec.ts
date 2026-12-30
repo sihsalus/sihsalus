@@ -1194,6 +1194,8 @@ test('the pages of a puerperal woman count from the delivery, with the time that
     await checkLayout(page, 'maternal-postpartum');
 
     await openMaternal(page, uuid, 'Parto y recién nacido');
+    await page.getByRole('tab', { name: 'Partos y Abortos', exact: true }).click();
+    await page.getByRole('tabpanel').filter({ visible: true }).last().locator('button.cds--table-expand__button').first().click({ timeout: 30_000 }).catch(() => undefined);
     await page.getByText(/(11|23):10/).filter({ visible: true }).first().waitFor({ timeout: 30_000 }).catch(() => undefined);
     report.delivery = clean(await page.getByRole('tabpanel').filter({ visible: true }).last().innerText()).slice(0, 2500);
     expect.soft(report.delivery, 'the time of the delivery').toMatch(/(11|23):10/);
@@ -1204,6 +1206,7 @@ test('the pages of a puerperal woman count from the delivery, with the time that
     await page.goto(`${spa}/patient/${uuid}/chart/Visits`);
     await settle(page);
     report.visits = clean(await page.locator('main').first().innerText()).slice(0, 2500);
+    expect.soft(report.visits, 'how old the vital signs are').toMatch(/Estos signos vitales tienen \d+ días? de antigüedad/);
     expect.soft(report.visits, 'not the time of the server').not.toMatch(/\b0?4:10/);
     await shot(page, 'maternal-visits', true);
   }, inLima);

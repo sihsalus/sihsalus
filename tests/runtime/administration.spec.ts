@@ -125,9 +125,18 @@ async function runSearch(page: Page) {
   const response = await answer;
   await page.waitForTimeout(1000);
   const tables = page.locator('table').filter({ visible: true });
+  const found: string[] = [];
+  // The results come ten by ten.
+  const next = page.locator('.cds--pagination').filter({ visible: true }).first().locator('button.cds--pagination__button--forward');
+  for (let sheet = 0; sheet < 10; sheet++) {
+    found.push(...(await tables.nth(0).locator('tbody > tr').allInnerTexts()).map(clean));
+    if (!(await next.count()) || !(await next.isEnabled())) break;
+    await next.click();
+    await page.waitForTimeout(300);
+  }
   return {
     asked: response.request().postDataJSON().rowFilters,
-    found: (await tables.nth(0).locator('tbody > tr').allInnerTexts()).map(clean),
+    found,
     said: clean(await tables.nth(1).locator('tbody > tr').last().innerText()),
     status: response.status(),
   };
