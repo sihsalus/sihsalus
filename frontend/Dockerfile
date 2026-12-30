@@ -30,7 +30,7 @@ RUN test -n "$SPA_CONFIG_URLS" || { echo "SPA_CONFIG_URLS build arg is required;
          find "$SPA_OUTPUT_DIR" -type f -name "*.map" -delete; \
        fi
 
-FROM nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598
+FROM nginx:1.31.0-alpine@sha256:2f07d83bf561b506400dc183b1b2003803e39efbd22451f848adaba14d28c7c7
 
 ARG SIHSALUS_NODE_ID=unconfigured
 
