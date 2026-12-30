@@ -44,7 +44,34 @@ dc up -d --no-build --quiet-pull backend
 espera "instalación nueva"
 consulta
 docker restart -t 60 sihsalus-backend >/dev/null
+( while sleep 3; do
+    p="$(docker exec sihsalus-backend sh -c 'jcmd -l' 2>/dev/null | awk '/Bootstrap/{print $1}')"; [[ -n "$p" ]] || continue
+    echo "##### $(date +%T)"; docker exec sihsalus-backend jstack "$p" 2>/dev/null
+  done ) > /tmp/volcados.txt &
+muestreo=$!
 espera "reinicio"
+kill "$muestreo" || true
+python3 -I - <<'P'
+import re, collections
+dumps = open('/tmp/volcados.txt').read().split('#####')[1:]
+print('MUESTRAS', len(dumps))
+line, previous, start = [], None, None
+total = collections.Counter()
+for d in dumps:
+    t = d[:10].strip(); busy = []
+    for b in d.split('\n\n'):
+        if 'State: RUNNABLE' not in b or not re.search(r'at org\.openmrs\.(web|api|module)', b): continue
+        f = [x.strip()[3:].split('(')[0] for x in b.split('\n') if x.strip().startswith('at ')]
+        f = [x.split('/')[-1] for x in f]
+        app = [x for x in f if re.match(r'org\.(openmrs|hibernate|springframework\.context|dbunit)|liquibase|com\.sun|org\.apache', x)]
+        busy.append(' < '.join('.'.join(x.split('.')[-2:]) for x in app[:1] + [y for y in app if y.startswith('org.openmrs')][:3]))
+    k = busy[0] if busy else '(sin hilo de OpenMRS)'
+    total[k] += 1
+    if k != previous:
+        if previous: line.append((start, previous))
+        previous, start = k, t
+for k, n in total.most_common(25): print('PUNTO', n * 3, 's aprox', k[:230])
+P
 consulta
 docker logs sihsalus-backend 2>&1 | grep -c '^ERROR' | sed 's/^/ERRORES en el registro: /' || true
 docker logs sihsalus-backend 2>&1 | grep '^ERROR' | sed -E 's/\|[0-9T:.,-]+\|//' | cut -c1-160 | sort | uniq -c | sort -rn | head -8 || true
