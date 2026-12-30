@@ -145,7 +145,7 @@ if [[ "$MODE" == keycloak && "$(command -v docker)" == /usr/bin/docker ]]; then
   PREVIOUS=("${COMPOSE[@]}" -f "$STATE/previous.yml")
   timeout 600s "${PREVIOUS[@]}" build keycloak >"$STATE/build.log" 2>&1
   timeout 400s "${PREVIOUS[@]}" up --no-build --wait keycloak >"$STATE/startup.log" 2>&1
-  old="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | head -1)"
+  old="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | sed -n 1p)"
   [[ "$old" == *26.4.1* ]]
   tables="$(docker exec "$PROJECT-keycloak-db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from databasechangelog; select name from realm order by 1; select username from user_entity order by 1"' | tr '\n' ' ')"
   echo "UPGRADE previous: $old | $tables"
@@ -168,11 +168,11 @@ done
 assert_no_patients
 if [[ "$MODE" == keycloak && "$(command -v docker)" == /usr/bin/docker ]]; then
   STAGE=keycloak-upgraded
-  new="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | head -1)"
+  new="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | sed -n 1p)"
   [[ "$new" == *26.8.4* ]]
   tables="$(docker exec "$PROJECT-keycloak-db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from databasechangelog; select name from realm order by 1; select username from user_entity order by 1"' | tr '\n' ' ')"
   echo "UPGRADE current: $new | $tables"
-  docker logs "$PROJECT-keycloak" 2>&1 | grep -E 'WARN|ERROR|migrat|already exists' | sed -E 's/[A-Za-z0-9_-]{32,}/***/g' | cut -c1-220 | head -30
+  docker logs "$PROJECT-keycloak" 2>&1 | grep -E 'WARN|ERROR|migrat|already exists' | sed -E 's/[A-Za-z0-9_-]{32,}/***/g' | cut -c1-220 | tail -30 || true
 fi
 STAGE=clinical-audit-database
 assert_clinical_audit_database
