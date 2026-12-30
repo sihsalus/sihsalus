@@ -4,7 +4,13 @@ set -euo pipefail
 W="$(mktemp -d)"; cd "$W"
 git clone -q https://github.com/sihsalus/Generador-de-FUA.git fua; cd fua
 git config user.name ci; git config user.email ci@example.invalid
-[[ "$1" == before ]] || git merge -q --no-edit origin/chore/safe-dependencies-20261230 origin/fix/close-pdf-browser-20261230
+if [[ "$1" == before ]]; then
+  npm install --ignore-scripts --no-audit --no-fund 2>&1 | tail -2
+  if npx tsc --noEmit >"$W/tsc.txt"; then echo "FUA main tsc=ok"; else echo "FUA main tsc=error"; sed -n 1,4p "$W/tsc.txt"; fi
+  git checkout -q -- .
+fi
+git merge -q --no-edit origin/chore/safe-dependencies-20261230
+[[ "$1" == before ]] || git merge -q --no-edit origin/fix/close-pdf-browser-20261230
 echo "FUA $1: $(git log --oneline -1)"
 if [[ "$1" == after ]]; then
   npm ci --ignore-scripts --no-audit --no-fund 2>&1 | tail -3
@@ -12,6 +18,7 @@ if [[ "$1" == after ]]; then
   npx jest --testPathIgnorePatterns sihsalusUtils 2>&1 | tail -25
 fi
 docker build -q -t fua-test . >/dev/null
+docker image inspect fua-test --format 'FUA image bytes={{.Size}}'
 docker network create fua >/dev/null
 docker run -d --name fua-db --network fua -e POSTGRES_USER=fua -e POSTGRES_PASSWORD=synthetic -e POSTGRES_DB=fua postgres:17 >/dev/null
 sleep 12
