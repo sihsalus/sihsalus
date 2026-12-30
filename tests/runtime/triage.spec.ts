@@ -99,6 +99,8 @@ async function registerArrival(page: Page, service: string, file: string, report
   await settle(page);
   report.form = clean(await page.locator('form').filter({ visible: true }).last().innerText());
   await shot(page, `${file}-form`, true);
+  // The fields of the queue load apart from the form, and nothing is saved until they are there.
+  await expect(page.locator('form .cds--skeleton').filter({ visible: true })).toHaveCount(0, { timeout: 60_000 });
   const submit = page.locator('button[type=submit]').filter({ visible: true }).last();
   report.submit = clean(await submit.innerText());
   await submit.click();
