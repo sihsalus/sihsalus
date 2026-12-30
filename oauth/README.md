@@ -40,6 +40,24 @@ composición. Un `docker restart` del contenedor anterior conserva el montaje
 viejo y puede fallar tras actualizar el checkout. El cambio no requiere borrar
 volúmenes ni reimportar el realm.
 
+## Cambiar la versión de Keycloak
+
+La versión se fija en `oauth/Dockerfile` por etiqueta y digest. Usar siempre una
+versión con soporte: el proyecto solo corrige fallas de seguridad en la última
+serie publicada.
+
+Al arrancar, una versión nueva modifica el esquema de `keycloak-db` y no hay
+vuelta atrás con la imagen anterior sola. Antes de actualizar un entorno que ya
+tiene datos:
+
+1. Respaldar la base `keycloak-db` y comprobar que el respaldo se puede leer.
+2. Detener Keycloak antes de iniciar la versión nueva; dos versiones no pueden
+   compartir la base.
+3. Iniciar la versión nueva y verificar el ingreso y el acceso a Imaging con
+   cuentas sintéticas.
+
+Para volver atrás hay que restaurar ese respaldo y luego la imagen anterior.
+
 ## Producción HTTPS
 
 Keycloak conserva HTTP únicamente dentro de Docker; el gateway termina TLS y envía headers `X-Forwarded-*`. No publiques `8180` en la red.
@@ -129,7 +147,7 @@ un contenedor que ya esté ejecutándose.
 El usuario autenticado debe poder mapearse a un usuario OpenMRS. Mantén el mismo `username` en ambos sistemas y administra roles clínicos dentro de OpenMRS. El realm importado configura OIDC, pero no sustituye la autorización clínica. Imaging es la excepción explícita: el gateway exige además el realm role `imaging-access` antes de exponer OHIF o DICOMweb.
 
 La cuenta de arranque del realm declara `requiredActions: ["UPDATE_PASSWORD"]`.
-En Keycloak 26.4.1, importar una credencial con `temporary: true` no agrega esa
+En Keycloak (comprobado en 26.4.1), importar una credencial con `temporary: true` no agrega esa
 acción: el importador crea la contraseña y aplica por separado las acciones del
 usuario. La acción explícita obliga a cambiarla en el primer acceso. Afecta
 importaciones nuevas; no rota contraseñas ni modifica un realm ya existente.
