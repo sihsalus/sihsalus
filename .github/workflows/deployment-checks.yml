@@ -26,3 +26,5 @@ jobs:
         run: python3 -B tests/deploy/release-manifest-images.py
       - name: Verify pre-update backup against an isolated MariaDB database
         run: bash tests/backup/qlty-update-roundtrip.sh
+      - name: Verify an encrypted FUA backup against isolated PostgreSQL
+        run: bash tests/backup/qlty-fua-roundtrip.sh

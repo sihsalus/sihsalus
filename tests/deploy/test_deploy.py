@@ -19,7 +19,7 @@ SPEC.loader.exec_module(deploy)
 deploy.releases = release
 
 
-class ComponentUpdate(unittest.TestCase):
+class ComponentFixture(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -55,7 +55,8 @@ class ComponentUpdate(unittest.TestCase):
         release.persist_immutable(self.state / f"{checksum}.compose.json", release.compose_override(version))
         files = [str(self.root / p) for p in version["compose"]["files"]] + [str(self.state / f"{checksum}.compose.json")]
         (self.root / ".env").write_text(release.select_manifest("SECRET=keep-private\n", {
-            "DEPLOYMENT_ENV": "qlty", "COMPOSE_FILE": ":".join(files), "COMPOSE_PROFILES": "",
+            "DEPLOYMENT_ENV": "qlty", "COMPOSE_FILE": ":".join(files),
+            "COMPOSE_PROFILES": ",".join(version["compose"]["profiles"]),
             "SIHSALUS_NODE_ID": version["target"]["nodeId"], "SIHSALUS_RELEASE_MANIFEST": str(path),
             "DOCKER_DEFAULT_PLATFORM": "linux/amd64"}))
 
@@ -77,6 +78,8 @@ class ComponentUpdate(unittest.TestCase):
     def up_commands(self):
         return [c for c in self.engine.calls if c[:2] == ["docker", "compose"] and "up" in c]
 
+
+class ComponentUpdate(ComponentFixture):
     @contextmanager
     def frontend_candidate(self, source=None):
         def build(candidate, root):

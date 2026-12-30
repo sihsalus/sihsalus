@@ -19,12 +19,13 @@ def main():
     prefix = f"sihsalus-release-inspect-test:{uuid4().hex}"
     secret = "SYNTHETIC_VALUE_MUST_NOT_BE_RETAINED"
     source = "a" * 40
+    repository = "https://github.com/sihsalus/Generador-de-FUA"
     node = "11111111-1111-4111-8111-111111111111"
     try:
         for variant, labels in (
             ("unlabeled", ""),
             ("unrelated-label", 'LABEL maintainer="synthetic fixture"\n'),
-            ("labeled", f'LABEL org.opencontainers.image.revision="{source}" org.sihsalus.node-id="{node}"\n'),
+            ("labeled", f'LABEL org.opencontainers.image.revision="{source}" org.opencontainers.image.source="{repository}" org.sihsalus.node-id="{node}"\n'),
         ):
             reference = f"{prefix}-{variant}"
             dockerfile = f'FROM scratch\nENV SYNTHETIC_SECRET={secret}\n{labels}CMD ["/unused"]\n'
@@ -35,9 +36,10 @@ def main():
             assert release.matches(metadata["id"], release.DIGEST)
             assert metadata["os"] == "linux"
             assert metadata["revision"] == (source if variant == "labeled" else None)
+            assert metadata["source"] == (repository if variant == "labeled" else None)
             assert metadata["node"] == (node if variant == "labeled" else None)
             assert secret not in json.dumps(metadata)
-            assert set(metadata) == {"id", "os", "arch", "digests", "revision", "node"}
+            assert set(metadata) == {"id", "os", "arch", "digests", "revision", "node", "source"}
             print(f"PASS: {variant} image metadata; no container started or environment retained")
     finally:
         for reference in references:

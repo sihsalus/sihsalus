@@ -32,6 +32,7 @@ REGISTRY_IMAGE = (
 )
 BACKEND_REPOSITORY = "ghcr.io/sihsalus/sihsalus-backend"
 FRONTEND_REPOSITORY = "ghcr.io/sihsalus/sihsalus-frontend"
+FUA_GENERATOR = "fua-generator"
 
 
 class ManifestError(Exception):
@@ -265,6 +266,7 @@ def inspect_image(reference, root):
     template = ('{"id":{{json .Id}},"os":{{json .Os}},"arch":{{json .Architecture}},'
                 '"digests":{{json (index . "RepoDigests")}},"revision":'
                 '{{with index .Config "Labels"}}{{json (index . "org.opencontainers.image.revision")}}{{else}}null{{end}},'
+                '"source":{{with index .Config "Labels"}}{{json (index . "org.opencontainers.image.source")}}{{else}}null{{end}},'
                 '"node":{{with index .Config "Labels"}}{{json (index . "org.sihsalus.node-id")}}{{else}}null{{end}}}')
     return json.loads(run(["docker", "image", "inspect", reference, "--format", template], root=root))
 
@@ -540,8 +542,15 @@ def apply_release(manifest, previous, root, rollback=False, services=None, state
     if services is not None:
         changed = {name for name in manifest["services"]
                    if manifest["services"][name] != previous["services"][name]}
-        require(bool(services) and set(services) <= {"frontend", "backend", "gateway", "certbot"} and changed <= set(services),
-                "Component update would change unrelated services")
+        if FUA_GENERATOR in services:
+            require(services == [FUA_GENERATOR] and changed == {FUA_GENERATOR} and
+                    manifest["target"]["environment"] == "qlty" and "fua" in manifest["compose"]["profiles"] and
+                    "fua-generator-db" in manifest["services"] and manifest["sources"] == previous["sources"] and
+                    state is not None and callable(verify),
+                    "FUA requires an isolated, verified QLTY update with unchanged sources and PostgreSQL")
+        else:
+            require(bool(services) and set(services) <= {"frontend", "backend", "gateway", "certbot"} and changed <= set(services),
+                    "Component update would change unrelated services")
         require("certbot" not in services or set(services) == {"certbot"}, "Update Certbot separately from other components")
     verify_checkout(manifest, root)
     env_file = root / ".env"
