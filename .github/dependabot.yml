@@ -40,3 +40,17 @@ updates:
       - dependency-name: "org.openmrs:*"
       - dependency-name: "org.openmrs.module:*"
       - dependency-name: "org.openmrs.web:*"
+  # Base images of the services built here. Without this, Keycloak stayed on an
+  # unsupported release for a year without anyone being told.
+  - package-ecosystem: "docker"
+    directories:
+      - "/certbot"
+      - "/frontend"
+      - "/gateway"
+      - "/imaging"
+      - "/oauth"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "docker"
+      include: "scope"
