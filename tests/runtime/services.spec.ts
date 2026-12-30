@@ -1336,8 +1336,9 @@ test('an odontogram is recorded, read again and corrected, and a reader sees it 
     await page.getByRole('dialog').getByRole('button', { name: 'Lesión de caries dental' }).click();
     await page.getByRole('button', { name: 'MB', exact: true }).click();
     await page.getByRole('button', { name: 'Diente 36' }).click();
-    await page.getByRole('button', { name: 'Diseño 1', exact: true }).click();
-    await page.keyboard.press('Escape');
+    const designs = page.getByRole('dialog', { name: /^Seleccionar diseño/ });
+    await designs.getByRole('button', { name: /^Diseño/ }).first().click();
+    await designs.getByRole('button', { name: 'Cerrar' }).click();
     await page.getByRole('textbox', { name: /^Observaciones/ }).fill(note);
     await shot(page, 'dental-editor', true);
     await page.getByTestId('save-edit-btn').click();
