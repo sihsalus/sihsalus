@@ -1161,7 +1161,8 @@ test('the pages of a pregnant woman show all her controls', async ({ browser }) 
     const summary = page.locator('dl').filter({ hasText: 'Última menstruación' });
     await summary.waitFor();
     report.summary = clean(await summary.innerText());
-    report.children = clean(await page.getByRole('heading', { name: 'Hijos vinculados' }).locator('xpath=..').innerText());
+    await page.getByText(/vínculo madre–hijo/).first().waitFor({ timeout: 20_000 }).catch(() => undefined);
+    report.children = clean(await page.getByRole('heading', { name: 'Hijos vinculados' }).locator('xpath=ancestor::*[2]').innerText());
     expect.soft(report.children).toContain('No hay un vínculo madre–hijo registrado');
     expect.soft(report.summary, 'the weeks of today').toMatch(/24 semanas y 3 días/);
     expect.soft(report.summary).toMatch(/Fecha probable de parto/);

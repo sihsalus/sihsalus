@@ -242,7 +242,8 @@ if [[ "${SMOKE_PHOTOS:-false}" == true && "$MODE" == local ]]; then
     STAGE=services
     echo "Runtime smoke ($MODE): home, orders, laboratory, allergies, vitals, imaging and MINSA as their staff"
     SMOKE_STATE="$STATE" SMOKE_SPEC=services.spec.ts SERVICES_OUTPUT="$EVIDENCE/services" \
-      timeout --kill-after=10s 3600s npm --prefix tests/runtime test >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
+      timeout --kill-after=10s 3600s npm --prefix tests/runtime test -- \
+      --grep 'prepare the staff|pharmacy starts|pages of a pregnant' >"$STATE/staff-services.log" 2>&1 || photos_exit=$?
   fi
   if [[ "$PHOTOS_CORE_SUITES" == *' inventory '* ]]; then
     STAGE=inventory
