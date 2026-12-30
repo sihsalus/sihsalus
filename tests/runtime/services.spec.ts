@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  clean, createPatient, daysAgo, dialog, dniType, fixture, hoursAgo, json, messages, notifications, openForm, readDone, readPrinted, rest, rowWith,
+  clean, createPatient, daysAgo, dialog, dniType, fillForm, fixture, hoursAgo, json, messages, notifications, openForm, readDone, readPrinted, rest, rowWith,
   settle, spa, staffSuite, typeDate, viewports, type Entry,
 } from './staff';
 
@@ -50,6 +50,9 @@ const maternalGrant = [
   'app:hoja.clinica.controlPrenatal', 'app:hoja.clinica.controlPrenatal.editar', 'app:hoja.clinica.partoPuerperio',
   'app:hoja.clinica.partoPuerperio.editar', 'app:hoja.clinica.atencionPostnatal',
 ];
+// The same happens with these programmes.
+const programmesGrant = ['psicologia', 'terapiaFisica', 'tamizajes', 'prevencionCancer', 'planificacionFamiliar']
+  .flatMap(page => [`app:hoja.clinica.${page}`, `app:hoja.clinica.${page}.editar`]);
 
 test('prepare the staff and the patients', async ({ context }) => {
   test.setTimeout(400_000);
@@ -64,7 +67,8 @@ test('prepare the staff and the patients', async ({ context }) => {
     lectura: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa', 'Application: Uses Patient Summary'],
     imagenes: ['SIHSALUS Login', 'Provider'],
     obstetricia: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa'],
-  }, { imagenes: imagingServiceGrant, obstetricia: maternalGrant });
+    programas: ['SIHSALUS Login', 'Provider', 'SIHSALUS Consulta Externa'],
+  }, { imagenes: imagingServiceGrant, obstetricia: maternalGrant, programas: programmesGrant });
   // Who signs a report needs the registration number: without it the name is left to be written by hand.
   await json(api, `provider/${users.imagenes.provider}/attribute`, { attributeType: registrationAttribute, value: 'CMP 12345' });
   await json(api, `provider/${users.laboratorio.provider}/attribute`, { attributeType: registrationAttribute, value: 'CTMP 5678' });
@@ -1203,4 +1207,129 @@ test('the pages of a puerperal woman count from the delivery, with the time that
     expect.soft(report.visits, 'not the time of the server').not.toMatch(/\b0?4:10/);
     await shot(page, 'maternal-visits', true);
   }, inLima);
+});
+
+// ---------- Programmes that list what was recorded with a form ----------
+
+/** Fills the clinical form that is open, saves it and tells what the server kept. The last date is the next appointment. */
+async function recordForm(page: Page, admin: APIRequestContext) {
+  const saveButton = page.getByRole('button', { name: /^Guardar/ }).last();
+  await saveButton.waitFor({ timeout: 90_000 });
+  await settle(page);
+  const filled = await fillForm(page);
+  const days = page.locator('form').filter({ visible: true }).last().locator('[role=spinbutton][data-type=day]:visible');
+  const dates = await days.count();
+  if (dates > 1) await typeDate(page, page.locator('form').filter({ visible: true }).last(), daysAgo(-90), dates - 1);
+  const saved = page.waitForResponse(
+    response => response.request().method() === 'POST' && /\/ws\/rest\/v1\/encounter(\/[\w-]+)?$/.test(new URL(response.url()).pathname),
+    { timeout: 45_000 },
+  ).catch(() => undefined);
+  await saveButton.click();
+  const response = await saved;
+  const kept: Entry = { dates, filled, status: response?.status(), messages: await messages(page) };
+  if (response?.ok()) {
+    const { uuid } = await response.json();
+    const encounter = await json(admin, `encounter/${uuid}?v=custom:(uuid,form:(name),obs:(display))`);
+    Object.assign(kept, { form: encounter.form?.name, obs: encounter.obs.map(({ display }: any) => display) });
+  }
+  return kept;
+}
+const yearOf = (days: number) => daysAgo(days)[2];
+
+test('a cervical screening is recorded in Screenings and read in cancer prevention', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'programas', 'programmes-screening', async ({ admin, page, report }) => {
+    const { uuid } = await admitWoman(admin, 'Tamizada');
+    await page.goto(`${spa}/patient/${uuid}/chart/tamizajes`);
+    await page.getByText('No hay tamizajes registrados').first().waitFor({ timeout: 90_000 });
+    await page.getByRole('button', { name: 'Agregar', exact: true }).click();
+    report.offered = (await page.getByRole('menuitem').allInnerTexts()).map(clean);
+    expect.soft(report.offered).toEqual(['Cáncer de cuello uterino', 'Cáncer de mama', 'Salud mental']);
+    await page.getByRole('menuitem', { name: 'Cáncer de cuello uterino' }).click();
+    const kept = await recordForm(page, admin);
+    report.kept = kept;
+    expect(kept.status, 'the screening is saved').toBe(201);
+    expect.soft(kept.form).toBe('CANCER-001-TAMIZAJE CERVICAL');
+    const row = page.getByRole('row').filter({ hasText: 'Cáncer de cuello uterino' }).first();
+    await row.waitFor({ timeout: 60_000 });
+    report.row = clean(await row.innerText());
+    await row.getByRole('button').first().click();
+    await page.waitForTimeout(3000);
+    report.answers = clean(await page.locator('main').first().innerText()).slice(0, 2000);
+    await checkLayout(page, 'programmes-screenings');
+
+    await page.goto(`${spa}/patient/${uuid}/chart/cancer-prevention-dashboard`);
+    const { heads, rows } = await readControls(page, 'Tamizaje de cáncer de cuello uterino');
+    Object.assign(report, { heads, rows });
+    expect.soft(heads).toHaveLength(2);
+    expect.soft(rows['Método'], 'the method that was chosen').toBeTruthy();
+    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Método']?.[0] ?? '?');
+    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Resultado']?.[0] ?? '?');
+    if (Number(kept.dates) > 1) expect.soft(rows['Próximo tamizaje']?.[0]).toContain(yearOf(-90));
+    await checkLayout(page, 'programmes-cancer');
+  }, inLima);
+});
+
+test('the method of family planning that was chosen is shown', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'programas', 'programmes-family-planning', async ({ admin, page, report }) => {
+    const { uuid } = await admitWoman(admin, 'Planificadora');
+    await page.goto(`${spa}/patient/${uuid}/chart/family-planning-dashboard`);
+    await page.getByRole('button', { name: 'Registrar consejerías de planificación familiar' }).click({ timeout: 90_000 });
+    const kept = await recordForm(page, admin);
+    report.kept = kept;
+    expect(kept.status, 'the counseling is saved').toBe(201);
+    const { heads, rows } = await readControls(page, 'Consejería y método');
+    Object.assign(report, { heads, rows });
+    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Método anticonceptivo']?.[0] ?? '?');
+    await checkLayout(page, 'programmes-family-planning');
+  }, inLima);
+});
+
+test('a psychology session is recorded, and physical therapy says that it has no form', async ({ browser }) => {
+  test.setTimeout(420_000);
+  await asStaff(browser, 'programas', 'programmes-psychology', async ({ admin, page, report }) => {
+    const { uuid } = await admitWoman(admin, 'Atendida');
+    await page.goto(`${spa}/patient/${uuid}/chart/terapia-fisica`);
+    await page.getByText('No hay un formulario para registrar esta atención').first().waitFor({ timeout: 90_000 });
+    expect.soft(await page.getByRole('button', { name: 'Agregar', exact: true }).count()).toBe(0);
+    await checkLayout(page, 'programmes-therapy');
+
+    await page.goto(`${spa}/patient/${uuid}/chart/psicologia`);
+    await page.getByRole('button', { name: 'Agregar', exact: true }).click({ timeout: 90_000 });
+    report.offered = (await page.getByRole('menuitem').allInnerTexts()).map(clean);
+    expect.soft(report.offered).toHaveLength(4);
+    await page.getByRole('menuitem', { name: 'Sesión de intervención psicológica' }).click();
+    const kept = await recordForm(page, admin);
+    report.kept = kept;
+    await shot(page, 'programmes-psychology-saved', true);
+    expect(kept.status, 'the session is saved').toBe(201);
+    const row = page.getByRole('row').filter({ hasText: 'Sesión de intervención psicológica' }).first();
+    await row.waitFor({ timeout: 60_000 });
+    report.row = clean(await row.innerText());
+    await row.getByRole('button').first().click();
+    await page.getByText('Prueba sintética').first().waitFor({ timeout: 30_000 });
+    await checkLayout(page, 'programmes-psychology');
+  }, inLima);
+});
+
+test('a link to the search of patients fits in a phone', async ({ browser }) => {
+  test.setTimeout(240_000);
+  await asStaff(browser, 'admision', 'search-phone', async ({ page, report }) => {
+    for (const device of ['phone', 'narrow'] as const) {
+      await page.setViewportSize(viewports[device]);
+      await page.goto(`${spa}/search?query=Sintetica`);
+      const more = page.getByRole('button', { name: 'Refinar búsqueda' });
+      await more.waitFor({ timeout: 90_000 });
+      await settle(page);
+      const width = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      const results = await width();
+      await shot(page, `search-${device}`);
+      await more.click();
+      await page.getByRole('button', { name: 'Restablecer campos' }).waitFor();
+      report[device] = { results, filters: await width() };
+      await shot(page, `search-${device}-filters`);
+      expect.soft(report[device], `${device}: nothing goes out of the screen`).toEqual({ results: 0, filters: 0 });
+    }
+  });
 });
