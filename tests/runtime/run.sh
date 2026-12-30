@@ -134,8 +134,24 @@ timeout --kill-after=10s 900s "${COMPOSE[@]}" pull "${PULL[@]}" >"$STATE/pull.lo
 STAGE=build
 echo "Runtime smoke ($MODE): build current gateway, frontend wrapper and optional Keycloak"
 timeout --kill-after=10s 1800s "${COMPOSE[@]}" build "${BUILD[@]}" >"$STATE/build.log" 2>&1
-STAGE=bootstrap
 STARTED=true
+if [[ "$MODE" == keycloak ]]; then
+  # Test branch only: fill the identity database with the release in use today.
+  STAGE=keycloak-previous
+  cp -R oauth "$STATE/oauth-previous"
+  sed -i 's|^FROM .*|FROM quay.io/keycloak/keycloak:26.4.1|' "$STATE/oauth-previous/Dockerfile"
+  chmod -R a+rX "$STATE/oauth-previous"
+  printf 'services:\n  keycloak:\n    image: smoke-keycloak-previous\n    build:\n      context: %s\n' "$STATE/oauth-previous" >"$STATE/previous.yml"
+  PREVIOUS=("${COMPOSE[@]}" -f "$STATE/previous.yml")
+  timeout 600s "${PREVIOUS[@]}" build keycloak >"$STATE/build.log" 2>&1
+  timeout 400s "${PREVIOUS[@]}" up --no-build --wait keycloak >"$STATE/startup.log" 2>&1
+  old="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | head -1)"
+  [[ "$old" == *26.4.1* ]]
+  tables="$(docker exec "$PROJECT-keycloak-db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from databasechangelog; select name from realm order by 1; select username from user_entity order by 1"' | tr '\n' ' ')"
+  echo "UPGRADE previous: $old | $tables"
+  "${PREVIOUS[@]}" rm --stop --force keycloak keycloak-db >>"$STATE/startup.log" 2>&1
+fi
+STAGE=bootstrap
 echo "Runtime smoke ($MODE): wait at most 45 minutes for fresh OpenMRS readiness"
 timeout --kill-after=10s 2800s "${COMPOSE[@]}" up --no-build --pull never --wait --wait-timeout 2700 >"$STATE/startup.log" 2>&1
 STAGE=health
@@ -150,6 +166,14 @@ for endpoint in startup ready; do
   [[ "$status" == 200 ]]
 done
 assert_no_patients
+if [[ "$MODE" == keycloak ]]; then
+  STAGE=keycloak-upgraded
+  new="$(docker exec "$PROJECT-keycloak" /opt/keycloak/bin/kc.sh --version | head -1)"
+  [[ "$new" == *26.8.4* ]]
+  tables="$(docker exec "$PROJECT-keycloak-db" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "select count(*) from databasechangelog; select name from realm order by 1; select username from user_entity order by 1"' | tr '\n' ' ')"
+  echo "UPGRADE current: $new | $tables"
+  docker logs "$PROJECT-keycloak" 2>&1 | grep -E 'WARN|ERROR|migrat|already exists' | sed -E 's/[A-Za-z0-9_-]{32,}/***/g' | cut -c1-220 | head -30
+fi
 STAGE=clinical-audit-database
 assert_clinical_audit_database
 mapfile -t containers < <("${COMPOSE[@]}" ps --all -q)
