@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -130,23 +130,28 @@ async function openQueues(page: Page, report: Entry) {
   return row;
 }
 
+/** Fills the vital signs of a patient who waits for the triage, and saves them. */
+async function measure(page: Page, row: Locator, temperature: string, file: string) {
+  await row.getByRole('button', { name: 'Realizar triaje' }).click();
+  const field = (name: string) => page.locator(`[id$="-${name}"]`).filter({ visible: true }).first();
+  await field('temperature').waitFor({ timeout: 60_000 });
+  await settle(page);
+  const values = {
+    temperature, systolicBloodPressure: '112', diastolicBloodPressure: '72', pulse: '78', respiratoryRate: '16', oxygenSaturation: '98',
+    weight: '61', height: '157',
+  };
+  for (const [name, value] of Object.entries(values)) await field(name).fill(value);
+  await shot(page, file, true);
+  await page.getByRole('button', { name: 'Guardar y cerrar' }).click();
+}
+
 test('the nurse of triage measures the vital signs and the patient goes to the queue of the appointment', async ({ browser }) => {
   test.setTimeout(420_000);
   await asStaff(browser, 'triaje', 'triage', async ({ page, admin, report }) => {
     const row = await openQueues(page, report);
     report.row = clean(await row.innerText());
     await checkLayout(page, 'queues', 'main');
-    await row.getByRole('button', { name: 'Realizar triaje' }).click();
-    const field = (name: string) => page.locator(`[id$="-${name}"]`).filter({ visible: true }).first();
-    await field('temperature').waitFor({ timeout: 60_000 });
-    await settle(page);
-    const values = {
-      temperature: '36.8', systolicBloodPressure: '112', diastolicBloodPressure: '72', pulse: '78', respiratoryRate: '16', oxygenSaturation: '98',
-      weight: '61', height: '157',
-    };
-    for (const [name, value] of Object.entries(values)) await field(name).fill(value);
-    await shot(page, 'triage-vitals', true);
-    await page.getByRole('button', { name: 'Guardar y cerrar' }).click();
+    await measure(page, row, '36.8', 'triage-vitals');
     await notice(page, /Triaje realizado|Pase sin confirmar|Derivación detenida/).waitFor({ timeout: 90_000 });
     report.messages = await messages(page);
     await settle(page);
@@ -175,27 +180,28 @@ test('the second arrival of the day shares the visit', async ({ browser }) => {
   });
 });
 
-test('who already has a triage goes to the queue of the last arrival, once', async ({ browser }) => {
+test('the second arrival has its own triage, and goes to the queue of its appointment', async ({ browser }) => {
   test.setTimeout(420_000);
-  await asStaff(browser, 'triaje', 'second-hand-off', async ({ page, admin, report }) => {
+  await asStaff(browser, 'triaje', 'second-triage', async ({ page, admin, report }) => {
     const row = await openQueues(page, report);
     report.row = clean(await row.innerText());
+    await shot(page, 'second-triage-before', true);
+    expect.soft(report.row, 'the triage of the first arrival does not count').toContain('Triaje pendiente');
     const sent: string[] = [];
     page.on('request', request => { if (/queue-entry\/transition/.test(request.url())) sent.push(request.url()); });
-    const send = row.getByRole('button', { name: 'Enviar a atención' });
-    await send.waitFor();
-    await shot(page, 'second-hand-off-before', true);
-    await send.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
-    await notice(page, /Triaje realizado|Pase sin confirmar/).waitFor({ timeout: 90_000 });
+    await measure(page, row, '37.4', 'second-triage-vitals');
+    await notice(page, /Triaje realizado|Pase sin confirmar|Derivación detenida/).waitFor({ timeout: 90_000 });
     report.messages = await messages(page);
     await settle(page);
-    await shot(page, 'second-hand-off-after', true);
+    report.rowAfter = clean(await rowWith(page, 'Doscitas').innerText());
+    await shot(page, 'second-triage-after', true);
     const care = await readCare(admin, readPatients().patient);
     report.care = care;
     report.sent = sent.length;
-    expect(inQueues(care), 'the queue of nutrition, not the one of the first appointment').toEqual([queues.nutrition]);
-    expect(care.triages, 'the triage is not repeated').toHaveLength(1);
+    expect(care.triages, 'one triage for each arrival').toHaveLength(2);
+    expect(inQueues(care), 'the queue of nutrition').toEqual([queues.nutrition]);
     expect(sent.length, 'sent once').toBe(1);
+    expect.soft(report.rowAfter, 'outside the queue of triage it is done').toContain('Triaje realizado');
   });
 });
 
