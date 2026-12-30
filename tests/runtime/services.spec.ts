@@ -51,7 +51,7 @@ const maternalGrant = [
   'app:hoja.clinica.partoPuerperio.editar', 'app:hoja.clinica.atencionPostnatal',
 ];
 // The same happens with these programmes.
-const programmesGrant = ['psicologia', 'terapiaFisica', 'tamizajes', 'prevencionCancer', 'planificacionFamiliar']
+const programmesGrant = ['psicologia', 'terapiaFisica', 'tamizajes', 'prevencionCancer', 'planificacionFamiliar', 'odontologia']
   .flatMap(page => [`app:hoja.clinica.${page}`, `app:hoja.clinica.${page}.editar`]);
 
 test('prepare the staff and the patients', async ({ context }) => {
@@ -1310,6 +1310,62 @@ test('a psychology session is recorded, and physical therapy says that it has no
     await row.getByRole('button').first().click();
     await page.getByText('Prueba sintética').first().waitFor({ timeout: 30_000 });
     await checkLayout(page, 'programmes-psychology');
+  }, inLima);
+});
+
+test('an odontogram is recorded, read again and corrected, and a reader sees it in the whole screen', async ({ browser }) => {
+  test.setTimeout(480_000);
+  const { location } = readState();
+  const seen = { uuid: '' };
+  const stored = async (admin: APIRequestContext) => {
+    const { results } = await json(admin, `encounter?patient=${seen.uuid}&v=custom:(uuid,encounterType:(uuid),form:(name),visit:(uuid),obs:(value))`);
+    return results.filter(({ form }: any) => form?.name === 'ODONT-001-ODONTOGRAMA');
+  };
+  const note = 'Dolor al masticar en "36" y <2 meses & sensibilidad';
+  await asStaff(browser, 'programas', 'dental-record', async ({ admin, page, report }) => {
+    seen.uuid = await createPatient(admin, location, { gender: 'M', birthdate: '1990-05-20' }, { givenName: 'Odontograma', familyName: 'Sintetico', familyName2: 'Prueba' });
+    const visitType = (await json(admin, 'visittype?v=default')).results[0].uuid;
+    await json(admin, 'visit', { patient: seen.uuid, visitType, location, startDatetime: hoursAgo(2) });
+    const chart = `${spa}/patient/${seen.uuid}/chart/atencion-odontologica`;
+    await page.goto(chart);
+    await page.getByRole('button', { name: 'Registrar odontograma inicial' }).click({ timeout: 90_000 });
+    await page.getByRole('button', { name: 'Seleccionar hallazgo...' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Lesión de caries dental' }).click();
+    await page.getByRole('button', { name: 'MB', exact: true }).click();
+    await page.getByRole('button', { name: 'Diente 36' }).click();
+    await page.getByRole('button', { name: 'Diseño 1', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.getByRole('textbox', { name: /^Observaciones/ }).fill(note);
+    await shot(page, 'dental-editor', true);
+    await page.getByTestId('save-edit-btn').click();
+    report.saved = await readDone(page, 'Odontograma guardado');
+    const [first] = await stored(admin);
+    report.first = { form: first?.form?.name, inVisit: Boolean(first?.visit), sizes: first?.obs.map(({ value }: any) => String(value).length) };
+    expect(report.first).toMatchObject({ form: 'ODONT-001-ODONTOGRAMA', inVisit: true });
+
+    // It has to be there when somebody comes back.
+    await page.goto(chart);
+    const remarks = page.getByRole('textbox', { name: /^Observaciones/ });
+    await remarks.waitFor({ timeout: 90_000 });
+    report.remarks = await remarks.inputValue();
+    expect.soft(report.remarks, 'what was written').toBe(note);
+    await checkLayout(page, 'dental-saved');
+    await page.getByTestId('edit-odontogram-btn').click();
+    await page.getByRole('textbox', { name: /^Observaciones/ }).fill('Corregido');
+    await page.getByTestId('save-edit-btn').click();
+    await expect.poll(async () => JSON.stringify((await stored(admin)).map(({ obs }: any) => obs)), { timeout: 45_000 }).toContain('Corregido');
+    const records = await stored(admin);
+    report.corrected = { records: records.length, answers: records[0].obs.length };
+    expect.soft(report.corrected, 'the same record, without repeated answers').toEqual({ records: 1, answers: 2 });
+  }, inLima);
+  await asStaff(browser, 'lectura', 'dental-reader', async ({ page, report }) => {
+    await page.goto(`${spa}/patient/${seen.uuid}/chart/atencion-odontologica`);
+    await page.getByRole('button', { name: 'Ver en grande' }).click({ timeout: 90_000 });
+    await page.getByTestId('odontogram-close-btn').waitFor();
+    report.edit = await page.getByTestId('edit-odontogram-btn').count();
+    report.save = await page.getByTestId('odontogram-save-btn').count();
+    expect.soft({ edit: report.edit, save: report.save }, 'a reader only reads').toEqual({ edit: 0, save: 0 });
+    await shot(page, 'dental-reader');
   }, inLima);
 });
 
