@@ -11,7 +11,9 @@ services:
   hapi-fhir:
     logging: *bounded-logging
     container_name: sihsalus-hapi-fhir
-    image: ${HAPI_IMAGE:-johanamador/hapi-fhir-minsa-peru}:${HAPI_TAG:-latest}
+    # Third-party image from a personal account: the digest keeps anyone from
+    # replacing its content under the same tag. Override both values together.
+    image: ${HAPI_IMAGE:-johanamador/hapi-fhir-minsa-peru}:${HAPI_TAG:-latest@sha256:8d640cd1a34d62008f490ba96998b5d7d0f63cf5eea2a0086c2d0f762cdcfe95}
     restart: "unless-stopped"
     profiles: [ hapi ]
     ports:

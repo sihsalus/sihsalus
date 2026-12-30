@@ -39,7 +39,7 @@ RUN yarn run build \
     && rm -f platform/app/dist/init-service-worker.js platform/app/dist/sw.js \
     && node /opt/sihsalus-imaging/verify-dist.mjs platform/app/dist
 
-FROM nginx:1.28-alpine
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /opt/ohif/platform/app/dist/ /usr/share/nginx/html/
