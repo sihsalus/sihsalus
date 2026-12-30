@@ -271,6 +271,20 @@ class GatewayRouting(unittest.TestCase):
                         self.assertEqual(css_headers.get("Content-Type"), "text/css")
                         self.assertEqual(css_body, (CONFIG / "backend-unavailable.css").read_bytes())
 
+    def test_only_the_spa_uses_the_camera_and_local_documents(self):
+        for scheme, url in self.urls.items():
+            for path, is_spa in (("/openmrs/spa/home", True), ("/openmrs/spa/home?camera=1", True),
+                                 ("/openmrs/probe", False), ("/health?next=/openmrs/spa/", False)):
+                with self.subTest(scheme=scheme, path=path):
+                    _, headers, _ = self.request(url, path)
+                    camera = "(self)" if is_spa else "()"
+                    self.assertEqual(headers.get("Permissions-Policy"),
+                        f"geolocation=(), microphone=(), camera={camera}" if scheme == "https" else None)
+                    policy = headers["Content-Security-Policy"]
+                    self.assertEqual("frame-src 'self' blob:;" in policy, is_spa)
+                    self.assertEqual("img-src 'self' data: blob:;" in policy, is_spa)
+                    self.assertIn("script-src 'self';", policy)
+
     def test_direct_clients_get_forwarding_defaults(self):
         for scheme, url in self.urls.items():
             with self.subTest(scheme=scheme):

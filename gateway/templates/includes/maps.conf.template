@@ -7,7 +7,9 @@ map $request_uri $csp_header {
   "~^/ayuda/" "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; base-uri 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self' ${FRAME_ANCESTORS};";
   # The assembled SPA externalizes all executable startup code. Inline styles
   # remain temporarily required by Carbon and React component style props.
-  "~^/openmrs/spa/" "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://dyaku.minsa.gob.pe; base-uri 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self' ${FRAME_ANCESTORS};";
+  # Printing loads the PDF in a hidden blob: frame and DICOM previews use blob:
+  # images. Those documents inherit this policy, so scripts stay same-origin.
+  "~^/openmrs/spa/" "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://dyaku.minsa.gob.pe; base-uri 'self'; font-src 'self'; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'self' ${FRAME_ANCESTORS};";
   # DICOM codecs use WASM and workers; video and encapsulated PDF use blobs.
   # This policy is scoped to the viewer. Bootstrap scripts are external and
   # no external fonts or JavaScript evaluation are needed.
@@ -48,9 +50,11 @@ map $scheme $hsts_header {
   https "max-age=31536000; includeSubDomains";
 }
 
-map $scheme $permissions_header {
+# Only the SPA takes patient photos; every other surface keeps devices closed.
+map "$scheme:$request_uri" $permissions_header {
   default "";
-  https "geolocation=(), microphone=(), camera=()";
+  "~^https:/openmrs/spa/" "geolocation=(), microphone=(), camera=(self)";
+  "~^https:" "geolocation=(), microphone=(), camera=()";
 }
 
 map $http_x_real_ip $forwarded_ip {

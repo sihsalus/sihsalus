@@ -53,6 +53,9 @@ La instalación, confianza y renovación están en el
 - `POST /_sihsalus/clinical-activity` devuelve 204. Su log contiene únicamente
   un timestamp para la [política de apagado](../docs/operations/safe-poweroff.md);
   no agregar IP, cookies, rutas, cuerpos ni otros identificadores.
+- Solo `/openmrs/spa/` puede usar la cámara (fotos de pacientes y adjuntos), abrir
+  documentos `blob:` en un marco (impresión de PDF) y mostrar imágenes `blob:`
+  (vista previa DICOM). Micrófono y ubicación siguen cerrados en todas las rutas.
 
 Las ubicaciones con un `add_header` propio vuelven a incluir
 `security-headers.conf`, conforme a la
