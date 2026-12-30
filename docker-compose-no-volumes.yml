@@ -26,7 +26,7 @@ services:
       - "8080:8080"
 
   db:
-    image: mariadb:10.11.7
+    image: mariadb:10.11.20
     command: "mariadbd --character-set-server=utf8mb4 --collation-server=utf8mb4_bin"
     environment:
       MYSQL_DATABASE: openmrs

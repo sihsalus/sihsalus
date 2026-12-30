@@ -1,6 +1,6 @@
 services:
   db:
-    image: mariadb:10.11.7
+    image: mariadb:10.11.20
     container_name: ${COMPOSE_PROJECT_NAME}-db
     environment:
       MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?synthetic password required}
