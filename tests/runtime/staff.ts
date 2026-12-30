@@ -198,7 +198,12 @@ export const chosenIn = async (options: Locator) =>
 
 /** Waits for the notice that says that something was done. */
 export async function readDone(page: Page, title: string) {
-  await expect.poll(async () => (await messages(page)).join(' · '), { message: title, timeout: 60_000 }).toContain(title);
+  // A notice goes away by itself: every one that was seen is told when the expected one does not come.
+  const seen = new Set<string>();
+  await expect.poll(async () => {
+    for (const message of await messages(page)) seen.add(message);
+    return [...seen].join(' · ');
+  }, { message: title, timeout: 60_000 }).toContain(title);
   return messages(page);
 }
 

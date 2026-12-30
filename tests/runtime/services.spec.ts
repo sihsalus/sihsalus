@@ -54,7 +54,9 @@ const maternalGrant = [
 ];
 // The same happens with these programmes.
 const programmesGrant = ['psicologia', 'terapiaFisica', 'tamizajes', 'prevencionCancer', 'planificacionFamiliar', 'odontologia']
-  .flatMap(page => [`app:hoja.clinica.${page}`, `app:hoja.clinica.${page}.editar`]);
+  .flatMap(page => [`app:hoja.clinica.${page}`, `app:hoja.clinica.${page}.editar`])
+  // An odontogram is signed with the role that the server maps: without this permission it cannot be read.
+  .concat('View Metadata Via Mapping');
 
 test('prepare the staff and the patients', async ({ context }) => {
   test.setTimeout(400_000);
@@ -1037,6 +1039,22 @@ test('the pharmacy starts the visit of a child with the adult who comes with the
     await settle(page);
     report.visitForm = clean(await page.locator('form').filter({ visible: true }).last().innerText());
     await shot(page, 'pharmacy-visit', true);
+    const existing = page.getByRole('button', { name: 'Seleccionar persona existente' }).filter({ visible: true }).last();
+    if (!(await existing.waitFor({ timeout: 20_000 }).then(() => true, () => false))) {
+      // The form was once empty between its header and its buttons: this tells what hides it.
+      report.hidden = await page.locator('form[data-openmrs-role="Start Visit Form"]').evaluateAll(forms => forms.map(form => {
+        const chain: string[] = [];
+        for (let element: Element | null = form.querySelector('fieldset section') ?? form.querySelector('fieldset'); element && element !== document.body; element = element.parentElement) {
+          const { containerType, contentVisibility, display, opacity, overflow, visibility } = getComputedStyle(element);
+          const { height, width, x, y } = element.getBoundingClientRect();
+          chain.push(`${element.tagName}.${element.className} ${[x, y, width, height].map(Math.round)} ${[display, visibility, opacity, overflow, containerType, contentVisibility].join(' ')}`);
+        }
+        return { chain, sections: form.querySelectorAll('section').length, text: form.textContent?.slice(0, 600) };
+      }));
+      await page.addStyleTag({ content: 'form[data-openmrs-role="Start Visit Form"] * { container-type: normal !important; }' });
+      report.shownWithoutContainers = await existing.waitFor({ timeout: 10_000 }).then(() => true, () => false);
+      await shot(page, 'pharmacy-visit-without-containers', true);
+    }
 
     await page.getByRole('button', { name: 'Seleccionar persona existente' }).filter({ visible: true }).last().click();
     await page.getByRole('searchbox', { name: 'Buscar persona' }).filter({ visible: true }).last().fill('Eufrasia');
@@ -1236,8 +1254,13 @@ async function recordForm(page: Page, admin: APIRequestContext) {
   const kept: Entry = { dates, filled, status: response?.status(), messages: await messages(page) };
   if (response?.ok()) {
     const { uuid } = await response.json();
-    const encounter = await json(admin, `encounter/${uuid}?v=custom:(uuid,form:(name),obs:(display))`);
-    Object.assign(kept, { form: encounter.form?.name, obs: encounter.obs.map(({ display }: any) => display) });
+    const encounter = await json(admin, `encounter/${uuid}?v=custom:(uuid,form:(name),obs:(display,value))`);
+    // The page is in Spanish and the answers of the server in English: a chosen answer is compared with all its names.
+    const names: string[] = [];
+    for (const { value } of encounter.obs) {
+      if (value?.uuid) names.push(...(await json(admin, `concept/${value.uuid}?v=custom:(names:(display))`)).names.map(({ display }: any) => display));
+    }
+    Object.assign(kept, { form: encounter.form?.name, names, obs: encounter.obs.map(({ display }: any) => display) });
   }
   return kept;
 }
@@ -1270,8 +1293,8 @@ test('a cervical screening is recorded in Screenings and read in cancer preventi
     Object.assign(report, { heads, rows });
     expect.soft(heads).toHaveLength(2);
     expect.soft(rows['Método'], 'the method that was chosen').toBeTruthy();
-    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Método']?.[0] ?? '?');
-    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Resultado']?.[0] ?? '?');
+    expect.soft(kept.names as string[]).toContain(rows['Método']?.[0] ?? '?');
+    expect.soft(kept.names as string[]).toContain(rows['Resultado']?.[0] ?? '?');
     if (Number(kept.dates) > 1) expect.soft(rows['Próximo tamizaje']?.[0]).toContain(yearOf(-90));
     await checkLayout(page, 'programmes-cancer');
   }, inLima);
@@ -1288,7 +1311,7 @@ test('the method of family planning that was chosen is shown', async ({ browser 
     expect(kept.status, 'the counseling is saved').toBe(201);
     const { heads, rows } = await readControls(page, 'Consejería y método');
     Object.assign(report, { heads, rows });
-    expect.soft((kept.obs as string[]).join(' | ')).toContain(rows['Método anticonceptivo']?.[0] ?? '?');
+    expect.soft(kept.names as string[]).toContain(rows['Método anticonceptivo']?.[0] ?? '?');
     await checkLayout(page, 'programmes-family-planning');
   }, inLima);
 });
