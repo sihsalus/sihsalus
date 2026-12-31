@@ -22,7 +22,7 @@ the resulting WAR in the same build-only cache as the SDK distribution.
   response. Historical duplicates are not deleted or rewritten.
 
 `distribution-version.patch` changes only the reactor POM versions to
-`2.8.10-sihsalus.7`, matching `backend/pom.xml`. This is a SIHSalus build of
+`2.8.10-sihsalus.8`, matching `backend/pom.xml`. This is a SIHSalus build of
 **official 2.8.10 plus these patches**. The suffix distinguishes the patched
 artifact from upstream and the previous SIHSalus candidates. Never install these
 bytes as the official 2.8.10 artifact or change applied Liquibase identities.
@@ -39,6 +39,12 @@ replaces `startup-bean-lookup.patch`, which avoided the same retries only while
 the session factory was created. One test documents Spring's behavior: if it
 fails after an upgrade, remove this patch.
 
+`disposed-class-loader.patch` lets a disposed module class loader look for
+resources. `dispose()` clears its lists of modules; Core checks one of them for
+null and not the other. A thread that kept such a loader failed with a
+`NullPointerException` while starting another module, which stayed stopped along
+with those that require it. Remove this patch when Core has the same check.
+
 ## Bounded exception and removal
 
 Tracking: [#365](https://github.com/sihsalus/sihsalus/issues/365) and
@@ -51,7 +57,7 @@ cannot protect other API callers or concurrent requests. Implementing condition
 versioning/locking in REST, EMR API or content would duplicate Core persistence
 logic. The archived SIHSalus Core fork is not a build dependency.
 
-The exception is limited to these Core fixes, the service types, the dependency maintenance below,
+The exception is limited to these Core fixes, the service types, the class loader check, the dependency maintenance below,
 and native tests; it introduces no
 patch loader, runtime repair, schema change or new module. Review the patches
 against every Core upgrade. Replace this source build and its patches with an

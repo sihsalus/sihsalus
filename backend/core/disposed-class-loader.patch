@@ -1,0 +1,114 @@
+diff --git a/api/src/main/java/org/openmrs/module/ModuleClassLoader.java b/api/src/main/java/org/openmrs/module/ModuleClassLoader.java
+index cf6112c..a1d9ff9 100644
+--- a/api/src/main/java/org/openmrs/module/ModuleClassLoader.java
++++ b/api/src/main/java/org/openmrs/module/ModuleClassLoader.java
+@@ -937,21 +937,23 @@ public class ModuleClassLoader extends URLClassLoader {
+ 			}
+ 		}
+ 		
+-		//look through the aware of modules.
+-		for (Module publicImport : awareOfModules) {
+-			if (seenModules.contains(publicImport.getModuleId())) {
+-				continue;
+-			}
+-			
+-			ModuleClassLoader mcl = ModuleFactory.getModuleClassLoader(publicImport);
+-			
+-			if (mcl != null) {
+-				result = mcl.findResource(name, requestor, seenModules);
+-			}
+-			
+-			if (result != null) {
+-				// found resource in aware of module
+-				return result;
++		//look through the aware of modules, a disposed class loader has none.
++		if (awareOfModules != null) {
++			for (Module publicImport : awareOfModules) {
++				if (seenModules.contains(publicImport.getModuleId())) {
++					continue;
++				}
++				
++				ModuleClassLoader mcl = ModuleFactory.getModuleClassLoader(publicImport);
++				
++				if (mcl != null) {
++					result = mcl.findResource(name, requestor, seenModules);
++				}
++				
++				if (result != null) {
++					// found resource in aware of module
++					return result;
++				}
+ 			}
+ 		}
+ 		
+@@ -999,16 +1001,18 @@ public class ModuleClassLoader extends URLClassLoader {
+ 			}
+ 		}
+ 		
+-		//look through the aware of modules.
+-		for (Module publicImport : awareOfModules) {
+-			if (seenModules.contains(publicImport.getModuleId())) {
+-				continue;
+-			}
+-			
+-			ModuleClassLoader mcl = ModuleFactory.getModuleClassLoader(publicImport);
+-			
+-			if (mcl != null) {
+-				mcl.findResources(result, name, requestor, seenModules);
++		//look through the aware of modules, a disposed class loader has none.
++		if (awareOfModules != null) {
++			for (Module publicImport : awareOfModules) {
++				if (seenModules.contains(publicImport.getModuleId())) {
++					continue;
++				}
++				
++				ModuleClassLoader mcl = ModuleFactory.getModuleClassLoader(publicImport);
++				
++				if (mcl != null) {
++					mcl.findResources(result, name, requestor, seenModules);
++				}
+ 			}
+ 		}
+ 	}
+diff --git a/api/src/test/java/org/openmrs/module/ModuleClassLoaderTest.java b/api/src/test/java/org/openmrs/module/ModuleClassLoaderTest.java
+index c63e2b5..b70b05b 100644
+--- a/api/src/test/java/org/openmrs/module/ModuleClassLoaderTest.java
++++ b/api/src/test/java/org/openmrs/module/ModuleClassLoaderTest.java
+@@ -12,11 +12,13 @@ package org.openmrs.module;
+ import static org.hamcrest.MatcherAssert.assertThat;
+ import static org.hamcrest.Matchers.is;
+ import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import java.net.MalformedURLException;
+ import java.net.URI;
+ import java.net.URL;
++import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.HashMap;
+ import java.util.Map;
+@@ -492,4 +494,23 @@ public class ModuleClassLoaderTest extends BaseContextSensitiveTest {
+ 			"file:/atomfeed/lib/jackson-mapper-asl-1.9.13.jar").toURL();
+ 		assertFalse(ModuleClassLoader.isMatchingConditionalResource(moduleWithNullConfigVersions, fileUrl, conditionalResource));
+ 	}
++	
++	/**
++	 * A thread can keep the class loader of a module that was stopped, and use it to start another one.
++	 *
++	 * @see ModuleClassLoader#findResource(String)
++	 * @see ModuleClassLoader#findResources(String)
++	 */
++	@Test
++	public void dispose_shouldLetThreadsThatKeepTheClassLoaderLookForResources() throws Exception {
++		mockModuleV1_0.setRequiredModulesMap(new HashMap<>());
++		mockModuleV1_0.setAwareOfModulesMap(new HashMap<>());
++		ModuleClassLoader classLoader = new ModuleClassLoader(mockModuleV1_0, new ArrayList<>(),
++		        ModuleClassLoaderTest.class.getClassLoader());
++		
++		classLoader.dispose();
++		
++		assertNull(classLoader.findResource("missing.properties"));
++		assertFalse(classLoader.findResources("missing.properties").hasMoreElements());
++	}
+ }
