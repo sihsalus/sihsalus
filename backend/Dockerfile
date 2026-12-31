@@ -57,7 +57,7 @@ RUN --mount=type=cache,target=/root/.m2/repository \
     git -C /tmp/openmrs-source apply /openmrs_distro/backend/core/clinical-integrity.patch && \
     git -C /tmp/openmrs-source apply /openmrs_distro/backend/core/distribution-version.patch && \
     git -C /tmp/openmrs-source apply /openmrs_distro/backend/core/dependency-security.patch && \
-    git -C /tmp/openmrs-source apply /openmrs_distro/backend/core/startup-bean-lookup.patch && \
+    git -C /tmp/openmrs-source apply /openmrs_distro/backend/core/service-types.patch && \
     mvn --batch-mode --no-transfer-progress --file /tmp/openmrs-source/pom.xml install && \
     tar -xzf /tmp/bedmanagement-source.tar.gz -C /tmp/bedmanagement-source --strip-components=1 && \
     mvn --batch-mode --show-version --no-transfer-progress \
