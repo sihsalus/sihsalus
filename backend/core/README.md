@@ -22,21 +22,22 @@ the resulting WAR in the same build-only cache as the SDK distribution.
   response. Historical duplicates are not deleted or rewritten.
 
 `distribution-version.patch` changes only the reactor POM versions to
-`2.8.10-sihsalus.6`, matching `backend/pom.xml`. This is a SIHSalus build of
+`2.8.10-sihsalus.7`, matching `backend/pom.xml`. This is a SIHSalus build of
 **official 2.8.10 plus these patches**. The suffix distinguishes the patched
 artifact from upstream and the previous SIHSalus candidates. Never install these
 bytes as the official 2.8.10 artifact or change applied Liquibase identities.
 
-`startup-bean-lookup.patch` changes how Hibernate finds Spring beans while the
-session factory is created. Hibernate Search asks for each bridge by class, and
-Spring answered by initializing every service factory. Those need the session
-factory, fail on the circular reference and were attempted again for the next
-bridge. On QLTY, thread dumps on 2026-12-30 showed the only busy thread there
-during a startup that takes about an hour. Types that Spring does not already
-know now go straight to Hibernate's own producer, as they did after the failed
-attempt. `luceneConfig` is still resolved by name, and JPA converters and
-listeners are still created by Spring. One test documents Spring's behavior: if
-it fails after an upgrade, remove this patch.
+`service-types.patch` declares the type of each service before Spring starts to
+create them. Core and modules define their services with
+`TransactionProxyFactoryBean`, which only knows its type once it is initialized,
+so every lookup by type initialized all of them. During startup they depend on
+each other and on the session factory: they failed, were discarded and were
+attempted again in the next lookup. The declared type is the set of interfaces of
+the implementation, the same that the proxy exposes. Services that choose their
+proxy type, or whose implementation cannot be read, keep Spring's behavior. It
+replaces `startup-bean-lookup.patch`, which avoided the same retries only while
+the session factory was created. One test documents Spring's behavior: if it
+fails after an upgrade, remove this patch.
 
 ## Bounded exception and removal
 
@@ -50,7 +51,7 @@ cannot protect other API callers or concurrent requests. Implementing condition
 versioning/locking in REST, EMR API or content would duplicate Core persistence
 logic. The archived SIHSalus Core fork is not a build dependency.
 
-The exception is limited to these Core fixes, the startup lookup, the dependency maintenance below,
+The exception is limited to these Core fixes, the service types, the dependency maintenance below,
 and native tests; it introduces no
 patch loader, runtime repair, schema change or new module. Review the patches
 against every Core upgrade. Replace this source build and its patches with an

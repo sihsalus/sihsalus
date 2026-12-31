@@ -1,0 +1,309 @@
+diff --git a/api/src/main/java/org/openmrs/api/context/ServiceTypeDeclarer.java b/api/src/main/java/org/openmrs/api/context/ServiceTypeDeclarer.java
+new file mode 100644
+index 0000000..b668cdc
+--- /dev/null
++++ b/api/src/main/java/org/openmrs/api/context/ServiceTypeDeclarer.java
+@@ -0,0 +1,102 @@
++/**
++ * This Source Code Form is subject to the terms of the Mozilla Public License,
++ * v. 2.0. If a copy of the MPL was not distributed with this file, You can
++ * obtain one at http://mozilla.org/MPL/2.0/. OpenMRS is also distributed under
++ * the terms of the Healthcare Disclaimer located at http://openmrs.org/license.
++ *
++ * Copyright (C) OpenMRS Inc. OpenMRS is a registered trademark and the OpenMRS
++ * graphic logo is a trademark of OpenMRS Inc.
++ */
++package org.openmrs.api.context;
++
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.PropertyValue;
++import org.springframework.beans.factory.FactoryBean;
++import org.springframework.beans.factory.config.BeanDefinition;
++import org.springframework.beans.factory.config.BeanDefinitionHolder;
++import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
++import org.springframework.beans.factory.config.BeanReference;
++import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
++import org.springframework.transaction.interceptor.TransactionProxyFactoryBean;
++import org.springframework.util.ClassUtils;
++
++/**
++ * Declares the type of the services that core and modules define with
++ * {@link TransactionProxyFactoryBean}.
++ * <p>
++ * Such a factory does not know its type until it is initialized. Without the declaration, each
++ * lookup by type (for instance each autowired field) initializes every service to ask for it. While
++ * the services depend on each other this fails, is discarded and starts again with the next lookup,
++ * which takes most of the startup time when there are many modules.
++ */
++public class ServiceTypeDeclarer implements BeanFactoryPostProcessor {
++
++	private static final Logger log = LoggerFactory.getLogger(ServiceTypeDeclarer.class);
++
++	@Override
++	public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
++		int declared = 0;
++		int unknown = 0;
++		for (String name : beanFactory.getBeanDefinitionNames()) {
++			BeanDefinition definition = beanFactory.getBeanDefinition(name);
++			if (!TransactionProxyFactoryBean.class.getName().equals(definition.getBeanClassName())
++			        || definition.hasAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE)) {
++				continue;
++			}
++			Class<?> type = null;
++			try {
++				type = getServiceType(definition, beanFactory);
++			}
++			catch (ClassNotFoundException | LinkageError | IllegalArgumentException e) {
++				log.debug("The type of service {} will be known when it is initialized", name, e);
++			}
++			if (type == null) {
++				unknown++;
++			} else {
++				definition.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, type);
++				declared++;
++			}
++		}
++		log.info("Declared the type of {} services, {} unknown", declared, unknown);
++	}
++
++	/**
++	 * @return the type of the proxy that the factory will create: all the interfaces of the target, or
++	 *         null if it is configured in another way
++	 */
++	private Class<?> getServiceType(BeanDefinition definition, ConfigurableListableBeanFactory beanFactory)
++	        throws ClassNotFoundException {
++		if (definition.getPropertyValues().contains("proxyInterfaces")
++		        || definition.getPropertyValues().contains("proxyTargetClass")
++		        || definition.getPropertyValues().contains("optimize")) {
++			return null;
++		}
++		BeanDefinition target = getTarget(definition.getPropertyValues().getPropertyValue("target"), beanFactory);
++		if (target == null || target.getBeanClassName() == null || target.getFactoryMethodName() != null) {
++			return null;
++		}
++		ClassLoader classLoader = beanFactory.getBeanClassLoader();
++		Class<?> targetClass = ClassUtils.forName(target.getBeanClassName(), classLoader);
++		if (FactoryBean.class.isAssignableFrom(targetClass)) {
++			return null;
++		}
++		Class<?>[] interfaces = ClassUtils.getAllInterfacesForClass(targetClass, classLoader);
++		if (interfaces.length == 0) {
++			return null;
++		}
++		return interfaces.length == 1 ? interfaces[0] : ClassUtils.createCompositeInterface(interfaces, classLoader);
++	}
++
++	private BeanDefinition getTarget(PropertyValue property, ConfigurableListableBeanFactory beanFactory) {
++		Object value = property == null ? null : property.getValue();
++		if (value instanceof BeanDefinitionHolder) {
++			return ((BeanDefinitionHolder) value).getBeanDefinition();
++		}
++		if (value instanceof BeanReference) {
++			String name = ((BeanReference) value).getBeanName();
++			return beanFactory.containsBeanDefinition(name) ? beanFactory.getMergedBeanDefinition(name) : null;
++		}
++		return null;
++	}
++}
+diff --git a/api/src/main/resources/applicationContext-service.xml b/api/src/main/resources/applicationContext-service.xml
+index fe85737..d8d317c 100644
+--- a/api/src/main/resources/applicationContext-service.xml
++++ b/api/src/main/resources/applicationContext-service.xml
+@@ -31,6 +31,9 @@
+ 
+ 	<bean class="org.openmrs.api.impl.GlobalLocaleList" id="globalLocaleList"/>
+ 
++	<!-- Lets Spring find the services below, and those of the modules, by type without initializing them -->
++	<bean class="org.openmrs.api.context.ServiceTypeDeclarer"/>
++
+ 	<bean id="openmrsLegacyPasswordEncoder" class="org.openmrs.spring.LegacyOpenmrsPasswordEncoder" />
+ 	<bean id="openmrsPasswordEncoder" class="org.openmrs.spring.OpenmrsDelegatingPasswordEncoder">
+ 		<constructor-arg type="java.lang.String" value="" />
+diff --git a/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerContextTest.java b/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerContextTest.java
+new file mode 100644
+index 0000000..02c9e70
+--- /dev/null
++++ b/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerContextTest.java
+@@ -0,0 +1,50 @@
++/**
++ * This Source Code Form is subject to the terms of the Mozilla Public License,
++ * v. 2.0. If a copy of the MPL was not distributed with this file, You can
++ * obtain one at http://mozilla.org/MPL/2.0/. OpenMRS is also distributed under
++ * the terms of the Healthcare Disclaimer located at http://openmrs.org/license.
++ *
++ * Copyright (C) OpenMRS Inc. OpenMRS is a registered trademark and the OpenMRS
++ * graphic logo is a trademark of OpenMRS Inc.
++ */
++package org.openmrs.api.context;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.Set;
++import java.util.stream.Collectors;
++
++import org.junit.jupiter.api.Test;
++import org.openmrs.test.jupiter.BaseContextSensitiveTest;
++import org.springframework.beans.factory.FactoryBean;
++import org.springframework.beans.factory.config.BeanDefinition;
++import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
++import org.springframework.context.ConfigurableApplicationContext;
++import org.springframework.transaction.interceptor.TransactionProxyFactoryBean;
++import org.springframework.util.ClassUtils;
++
++public class ServiceTypeDeclarerContextTest extends BaseContextSensitiveTest {
++	
++	@Test
++	public void applicationContext_shouldDeclareTheSameTypeThatEachServiceHas() {
++		ConfigurableListableBeanFactory beanFactory = ((ConfigurableApplicationContext) applicationContext).getBeanFactory();
++		int services = 0;
++		for (String name : beanFactory.getBeanDefinitionNames()) {
++			BeanDefinition definition = beanFactory.getBeanDefinition(name);
++			if (TransactionProxyFactoryBean.class.getName().equals(definition.getBeanClassName())) {
++				Class<?> declared = (Class<?>) definition.getAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE);
++				assertNotNull(declared, name);
++				assertEquals(openmrsInterfaces(beanFactory.getBean(name).getClass()), openmrsInterfaces(declared), name);
++				services++;
++			}
++		}
++		assertTrue(services > 0);
++	}
++	
++	private static Set<Class<?>> openmrsInterfaces(Class<?> type) {
++		return ClassUtils.getAllInterfacesForClassAsSet(type).stream().filter(i -> i.getName().startsWith("org.openmrs."))
++		        .collect(Collectors.toSet());
++	}
++}
+diff --git a/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerTest.java b/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerTest.java
+new file mode 100644
+index 0000000..d4f317f
+--- /dev/null
++++ b/api/src/test/java/org/openmrs/api/context/ServiceTypeDeclarerTest.java
+@@ -0,0 +1,125 @@
++/**
++ * This Source Code Form is subject to the terms of the Mozilla Public License,
++ * v. 2.0. If a copy of the MPL was not distributed with this file, You can
++ * obtain one at http://mozilla.org/MPL/2.0/. OpenMRS is also distributed under
++ * the terms of the Healthcare Disclaimer located at http://openmrs.org/license.
++ *
++ * Copyright (C) OpenMRS Inc. OpenMRS is a registered trademark and the OpenMRS
++ * graphic logo is a trademark of OpenMRS Inc.
++ */
++package org.openmrs.api.context;
++
++import static org.junit.jupiter.api.Assertions.assertArrayEquals;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.util.concurrent.atomic.AtomicInteger;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.FactoryBean;
++import org.springframework.beans.factory.config.BeanDefinitionHolder;
++import org.springframework.beans.factory.config.RuntimeBeanReference;
++import org.springframework.beans.factory.support.DefaultListableBeanFactory;
++import org.springframework.beans.factory.support.RootBeanDefinition;
++import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
++import org.springframework.transaction.interceptor.TransactionProxyFactoryBean;
++
++public class ServiceTypeDeclarerTest {
++	
++	private DefaultListableBeanFactory beanFactory;
++	
++	private RootBeanDefinition service;
++	
++	@BeforeEach
++	public void setup() {
++		GreetingServiceImpl.created.set(0);
++		beanFactory = new DefaultListableBeanFactory();
++		service = new RootBeanDefinition(TransactionProxyFactoryBean.class);
++		service.getPropertyValues().add("transactionAttributeSource", new AnnotationTransactionAttributeSource());
++		service.getPropertyValues().add("target",
++		    new BeanDefinitionHolder(new RootBeanDefinition(GreetingServiceImpl.class), "target"));
++		beanFactory.registerBeanDefinition("service", service);
++	}
++	
++	/**
++	 * Documents the behavior of Spring that this class avoids. If it fails after an upgrade,
++	 * {@link ServiceTypeDeclarer} is no longer needed.
++	 */
++	@Test
++	public void spring_shouldInitializeServicesToFindThemByTypeWhenTheirTypeIsNotDeclared() {
++		beanFactory.getBeanNamesForType(Runnable.class);
++		
++		assertEquals(1, GreetingServiceImpl.created.get());
++	}
++	
++	@Test
++	public void postProcessBeanFactory_shouldLetServicesBeFoundByTypeWithoutInitializingThem() {
++		declareTypes();
++		
++		assertArrayEquals(new String[] { "service" }, beanFactory.getBeanNamesForType(GreetingService.class));
++		assertArrayEquals(new String[] { "service" }, beanFactory.getBeanNamesForType(FarewellService.class));
++		assertEquals(0, beanFactory.getBeanNamesForType(Runnable.class).length);
++		assertEquals(0, GreetingServiceImpl.created.get());
++	}
++	
++	@Test
++	public void postProcessBeanFactory_shouldNotOfferTheImplementationThatTheProxyHides() {
++		declareTypes();
++		
++		assertEquals(0, beanFactory.getBeanNamesForType(GreetingServiceImpl.class).length);
++		assertFalse(beanFactory.getBean("service") instanceof GreetingServiceImpl);
++	}
++	
++	@Test
++	public void postProcessBeanFactory_shouldFindTheTypeOfATargetDefinedAsAnotherBean() {
++		beanFactory.registerBeanDefinition("implementation", new RootBeanDefinition(GreetingServiceImpl.class));
++		service.getPropertyValues().add("target", new RuntimeBeanReference("implementation"));
++		
++		declareTypes();
++		
++		assertTrue(GreetingService.class.isAssignableFrom(beanFactory.getType("service")));
++		assertEquals(0, GreetingServiceImpl.created.get());
++	}
++	
++	@Test
++	public void postProcessBeanFactory_shouldLeaveServicesThatChooseTheirProxyTypeUnchanged() {
++		service.getPropertyValues().add("proxyTargetClass", true);
++		
++		declareTypes();
++		
++		assertFalse(service.hasAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE));
++		assertTrue(beanFactory.getBean("service") instanceof GreetingServiceImpl);
++	}
++	
++	@Test
++	public void postProcessBeanFactory_shouldNotFailIfTheImplementationIsMissing() {
++		RootBeanDefinition missing = new RootBeanDefinition();
++		missing.setBeanClassName("org.openmrs.api.context.MissingServiceImpl");
++		service.getPropertyValues().add("target", new BeanDefinitionHolder(missing, "target"));
++		
++		declareTypes();
++		
++		assertFalse(service.hasAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE));
++	}
++	
++	/** An application context also clears the metadata after its post-processors. */
++	private void declareTypes() {
++		new ServiceTypeDeclarer().postProcessBeanFactory(beanFactory);
++		beanFactory.clearMetadataCache();
++	}
++	
++	public interface GreetingService {}
++	
++	public interface FarewellService {}
++	
++	public static class GreetingServiceImpl implements GreetingService, FarewellService {
++		
++		private static final AtomicInteger created = new AtomicInteger();
++		
++		public GreetingServiceImpl() {
++			created.incrementAndGet();
++		}
++	}
++}
