@@ -18,7 +18,7 @@ variable "REGISTRY" {
 
 // Standalone HCL fallback. tests/frontend/build-config.py checks these values
 // against Compose; when Compose is loaded, its target arguments take precedence.
-FRONTEND_DEFAULT_SOURCE_TAG = "sha-f1fb3a7c69644716ebc4828f5cdca952520e74cf@sha256:92473cc3e57ed87062d0237f40209a395d77389a477f628a0e1cd6bf975d63f6"
+FRONTEND_DEFAULT_SOURCE_TAG = "sha-5456b0de1994feca74db758c352c147890111b06@sha256:078bf1bee19f3f96638a650495893dedb274688af43cc77a8c6eb73821d5a2d3"
 
 variable "FRONTEND_SOURCE_TAG" {
   default = FRONTEND_DEFAULT_SOURCE_TAG
