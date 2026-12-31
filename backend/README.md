@@ -16,7 +16,7 @@ The SDK writes `backend/target/sdk-distro`, packaged by the
 Core is built from the official 2.8.10 source with the bounded
 [clinical integrity correction](core/README.md) for program enrollment and
 duplicate active conditions and the dependency maintenance described in the
-same guide. The distribution version is `2.8.10-sihsalus.7`, identifying the
+same guide. The distribution version is `2.8.10-sihsalus.8`, identifying the
 official 2.8.10 baseline plus SIHSalus patches. Native Core tests run during the
 image build before the WAR enters the SDK distribution.
 
