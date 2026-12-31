@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.3
-FROM certbot/certbot:v5.8.0@sha256:f70ad0adbb7e117f0fe42a63c553f28ea451edabc0148757b6efcd9735acaa20
+FROM certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
 
 RUN apk upgrade --no-cache && \
     apk --no-cache add \
