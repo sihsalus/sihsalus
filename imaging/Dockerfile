@@ -2,7 +2,7 @@
 
 # OHIF 3.9.3. PUBLIC_URL is a webpack build input, not a runtime setting.
 # Keep the commit and archive checksum together when updating the viewer.
-FROM node:22.23.2-bookworm-slim AS build
+FROM node:26.15.1-bookworm-slim AS build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential python3 git ca-certificates \
