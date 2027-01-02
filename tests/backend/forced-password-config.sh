@@ -62,6 +62,8 @@ authentication.supportForcedPasswordChange: false
 property.authentication.supportForcedPasswordChange = false
 authentication.passwordChangeUrl /stale-runtime-url
 property.authentication.passwordChangeUrl=/stale-install-url
+authentication.passwordChangeWhiteList: /stale-runtime-path
+property.authentication.passwordChangeWhiteList=/stale-install-path
 EOF_PROPERTIES
 }
 
@@ -73,6 +75,8 @@ authentication.supportForcedPasswordChange: false
 property.authentication.supportForcedPasswordChange = false
 authentication.passwordChangeUrl /stale-runtime-url
 property.authentication.passwordChangeUrl=/stale-install-url
+authentication.passwordChangeWhiteList: /stale-runtime-path
+property.authentication.passwordChangeWhiteList=/stale-install-path
 EOF_PROPERTIES
 }
 
@@ -122,6 +126,14 @@ assert_exact_line_once \
   "$SERVER_PROPERTIES" \
   'property.authentication.passwordChangeUrl=/admin/users/changePassword.form' \
   "clean installation does not use the Legacy UI password-change URL"
+assert_exact_line_once \
+  "$SERVER_PROPERTIES" \
+  'property.authentication.passwordChangeWhiteList=/ws/rest/v1/password' \
+  "clean installation does not allow the REST password change"
+assert_not_contains \
+  "$SERVER_PROPERTIES" \
+  '/stale-' \
+  "clean installation retained a stale password-change property"
 assert_not_contains \
   "$SERVER_PROPERTIES" \
   'authentication.passwordChangeUrl /stale-runtime-url' \
@@ -151,6 +163,10 @@ assert_not_contains \
   "$SERVER_PROPERTIES" \
   'authentication.passwordChangeUrl' \
   "clean local rollback retained the local password-change URL"
+assert_not_contains \
+  "$SERVER_PROPERTIES" \
+  'authentication.passwordChangeWhiteList' \
+  "clean local rollback retained the local password-change whitelist"
 clean_disabled_digest="$(file_digest "$SERVER_PROPERTIES")"
 run_config false false
 [[ "$(file_digest "$SERVER_PROPERTIES")" == "$clean_disabled_digest" ]] \
@@ -182,6 +198,10 @@ assert_exact_line_once \
   "$RUNTIME_PROPERTIES" \
   'authentication.passwordChangeUrl=/admin/users/changePassword.form' \
   "runtime properties do not use the Legacy UI password-change URL"
+assert_exact_line_once \
+  "$RUNTIME_PROPERTIES" \
+  'authentication.passwordChangeWhiteList=/ws/rest/v1/password' \
+  "runtime properties do not allow the REST password change"
 assert_not_contains \
   "$RUNTIME_PROPERTIES" \
   'property.authentication.supportForcedPasswordChange' \
@@ -209,6 +229,10 @@ assert_not_contains \
   "$RUNTIME_PROPERTIES" \
   'authentication.passwordChangeUrl' \
   "local rollback retained the runtime password-change URL"
+assert_not_contains \
+  "$RUNTIME_PROPERTIES" \
+  'authentication.passwordChangeWhiteList' \
+  "local rollback retained the runtime password-change whitelist"
 runtime_disabled_digest="$(file_digest "$RUNTIME_PROPERTIES")"
 run_config false false
 [[ "$(file_digest "$RUNTIME_PROPERTIES")" == "$runtime_disabled_digest" ]] \

@@ -10,7 +10,11 @@ el backend reconcilia estas propiedades exactas:
 ```properties
 authentication.supportForcedPasswordChange=true
 authentication.passwordChangeUrl=/admin/users/changePassword.form
+authentication.passwordChangeWhiteList=/ws/rest/v1/password
 ```
+
+La última permite que el frontend cambie la contraseña por REST mientras el
+cambio está pendiente.
 
 En una instalación nueva se escriben primero con el prefijo `property.` en
 `openmrs-server.properties`, que es el formato que consume el instalador de
@@ -26,7 +30,8 @@ backend converge a:
 authentication.supportForcedPasswordChange=false
 ```
 
-y elimina `authentication.passwordChangeUrl`. Esto evita conservar una
+y elimina `authentication.passwordChangeUrl` y
+`authentication.passwordChangeWhiteList`. Esto evita conservar una
 redirección local obsoleta al cambiar una instalación existente a OAuth2.
 OAuth2 tiene precedencia: el filtro local queda desactivado aunque
 `SIHSALUS_FORCED_PASSWORD_CHANGE_ENABLED=true`.
