@@ -54,8 +54,20 @@ test('published core serves its SPA, authenticates, and ends the synthetic sessi
 
   await test.step('complete required account/location steps and mount the home page', async () => {
     await expect.poll(() => new URL(page.url()).pathname).toMatch(
-      /^\/openmrs\/(?:spa\/(?:home|login\/location)|admin\/users\/changePassword.form)/,
+      /^\/openmrs\/(?:spa\/(?:home|login\/(?:location|forced-password))|admin\/users\/changePassword.form)/,
     );
+    // Frontends before the in-app form pass through this route on their way to Legacy UI.
+    const inAppForm = page.locator('#oldPassword');
+    await expect.poll(async () =>
+      new URL(page.url()).pathname !== '/openmrs/spa/login/forced-password' || await inAppForm.isVisible(),
+    ).toBe(true);
+    if (new URL(page.url()).pathname === '/openmrs/spa/login/forced-password') {
+      await inAppForm.fill(fixture.initialPassword);
+      await page.locator('#newPassword').fill(fixture.replacementPassword);
+      await page.locator('#passwordConfirmation').fill(fixture.replacementPassword);
+      await page.locator('form [type="submit"]').click();
+      await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/openmrs\/spa\/(home|login\/location)/);
+    }
     if (new URL(page.url()).pathname === '/openmrs/admin/users/changePassword.form') {
       // Legacy UI 2.2.0 owns this supported forced-password form.
       await page.locator('[name="oldPassword"]').fill(fixture.initialPassword);

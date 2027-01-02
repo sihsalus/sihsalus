@@ -94,8 +94,10 @@ awk '
     key = property_key($0)
     if (key == "authentication.supportForcedPasswordChange" ||
         key == "authentication.passwordChangeUrl" ||
+        key == "authentication.passwordChangeWhiteList" ||
         key == "property.authentication.supportForcedPasswordChange" ||
-        key == "property.authentication.passwordChangeUrl") {
+        key == "property.authentication.passwordChangeUrl" ||
+        key == "property.authentication.passwordChangeWhiteList") {
       next
     }
     print
@@ -104,10 +106,13 @@ awk '
 
 support_key="${property_prefix}authentication.supportForcedPasswordChange"
 url_key="${property_prefix}authentication.passwordChangeUrl"
+whitelist_key="${property_prefix}authentication.passwordChangeWhiteList"
 
 printf '%s=%s\n' "$support_key" "$support_value" >> "$TEMPORARY_FILE"
 if [[ "$include_password_change_url" == "true" ]]; then
   printf '%s=%s\n' "$url_key" '/admin/users/changePassword.form' >> "$TEMPORARY_FILE"
+  # The frontend changes the password through REST while the change is pending.
+  printf '%s=%s\n' "$whitelist_key" '/ws/rest/v1/password' >> "$TEMPORARY_FILE"
 fi
 
 chmod 0600 "$TEMPORARY_FILE"
@@ -118,10 +123,12 @@ chmod 0600 "$TEMPORARY_FILE"
 if [[ "$include_password_change_url" == "true" ]]; then
   [[ "$(grep -Fxc "${url_key}=/admin/users/changePassword.form" "$TEMPORARY_FILE" || true)" -eq 1 ]] \
     || fail "could not write the password-change URL property exactly once"
+  [[ "$(grep -Fxc "${whitelist_key}=/ws/rest/v1/password" "$TEMPORARY_FILE" || true)" -eq 1 ]] \
+    || fail "could not write the password-change whitelist property exactly once"
 elif grep -qE \
-  '^[[:space:]]*(property[.])?authentication[.]passwordChangeUrl([[:space:]=:]|$)' \
+  '^[[:space:]]*(property[.])?authentication[.]passwordChange(Url|WhiteList)([[:space:]=:]|$)' \
   "$TEMPORARY_FILE"; then
-  fail "the local password-change URL remained configured in OAuth2 mode"
+  fail "a local password-change property remained configured in OAuth2 mode"
 fi
 
 mv -f "$TEMPORARY_FILE" "$target_file"
